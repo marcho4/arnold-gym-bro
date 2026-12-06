@@ -14,12 +14,14 @@ from gym.ai import (
     MAX_VOICE_BYTES,
     VoiceError,
     WorkoutCommand,
+    WorkoutMessage,
 )
 
 
 def command(**changes):
     result = {
         "action": "append",
+        "training_date": None,
         "station": "жим",
         "sets": [
             {
@@ -42,7 +44,7 @@ def command(**changes):
 def completion(value=None, **changes):
     result = {
         "finish_reason": "stop",
-        "message": {"content": json.dumps(command() if value is None else value)},
+        "message": {"content": json.dumps({"commands": [command() if value is None else value]})},
     }
     result.update(changes)
     return {"choices": [result]}
@@ -94,20 +96,20 @@ async def test_parse_wire_contract_and_model_schema(settings):
         assert body["response_format"] == {
             "type": "json_schema",
             "json_schema": {
-                "name": "workout_command_v1",
+                "name": "workout_message_v2",
                 "strict": True,
-                "schema": WorkoutCommand.model_json_schema(),
+                "schema": WorkoutMessage.model_json_schema(),
             },
         }
         return httpx.Response(200, json=completion())
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
         result = await AI(client, settings).parse("жим 50,5 на 10", context)
-    assert result.sets[0].kg == 50.5
+    assert result.commands[0].sets[0].kg == 50.5
 
 
 def test_schema_requires_every_key_and_forbids_extras():
-    schema = WorkoutCommand.model_json_schema()
+    schema = WorkoutMessage.model_json_schema()
     for model_schema in [schema, *schema["$defs"].values()]:
         assert model_schema["additionalProperties"] is False
         assert set(model_schema["required"]) == set(model_schema["properties"])
@@ -418,11 +420,11 @@ async def test_real_ffmpeg_conversion(settings, tmp_path, ogg):
 
 
 async def test_gateway_content_without_optional_finish_metadata(settings):
-    payload = {"choices": [{"message": {"content": json.dumps(command())}}]}
+    payload = {"choices": [{"message": {"content": json.dumps({"commands": [command()]})}}]}
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
     ) as client:
-        assert (await AI(client, settings).parse("жим 50,5 на 10", {})).sets[0].reps == 10
+        assert (await AI(client, settings).parse("жим 50,5 на 10", {})).commands[0].sets[0].reps == 10
 
 
 @pytest.mark.parametrize(

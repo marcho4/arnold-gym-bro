@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 project="gym-smoke-$(date +%s)-$$"
 COMPOSE_PROFILES=
 export COMPOSE_PROFILES
+export STT_BACKEND=api
 compose() {
     docker compose --env-file /dev/null -p "$project" -f compose.yaml -f tests/compose_smoke.yaml "$@"
 }

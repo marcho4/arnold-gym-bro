@@ -1,9 +1,30 @@
+import pytest
 from sqlalchemy.engine import make_url
 
 from gym.config import Settings, database_url
 
 
+@pytest.mark.parametrize("backend", ["local", ""])
+def test_local_stt_is_independent_of_api_settings(monkeypatch, backend):
+    monkeypatch.setenv("STT_BACKEND", backend)
+    monkeypatch.setenv("LLM_API_KEY", "llm-secret")
+    monkeypatch.setenv("STT_BASE_URL", "https://api.test/v1")
+    monkeypatch.setenv("STT_API_KEY", "stt-secret")
+    monkeypatch.setenv("STT_MODEL", "remote-model")
+    settings = Settings.load()
+    assert settings.stt_base_url == "http://stt:8080/v1"
+    assert settings.stt_api_key == ""
+    assert settings.stt_model == "gigaam-v3-e2e-ctc"
+
+
+def test_unknown_stt_backend(monkeypatch):
+    monkeypatch.setenv("STT_BACKEND", "automatic")
+    with pytest.raises(ValueError, match="STT_BACKEND"):
+        Settings.load()
+
+
 def test_stt_inherits_url_and_key_independently(monkeypatch):
+    monkeypatch.setenv("STT_BACKEND", "api")
     monkeypatch.setenv("LLM_BASE_URL", "https://gateway.test/v1")
     monkeypatch.setenv("LLM_API_KEY", "example")
     monkeypatch.setenv("STT_API_KEY", "")
@@ -15,6 +36,11 @@ def test_stt_inherits_url_and_key_independently(monkeypatch):
     settings = Settings.load()
     assert settings.stt_base_url == settings.llm_base_url
     assert settings.stt_api_key == "second"
+    monkeypatch.setenv("STT_BASE_URL", "https://speech.test/v1")
+    monkeypatch.setenv("STT_MODEL", "remote-model")
+    settings = Settings.load()
+    assert settings.stt_base_url == "https://speech.test/v1"
+    assert settings.stt_model == "remote-model"
 
 
 def test_database_url_escapes_password(monkeypatch):

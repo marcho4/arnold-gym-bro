@@ -34,6 +34,10 @@ class VoiceBuffer(BytesIO):
 
 
 async def send_result(message: Message, result: dict):
+    if "messages" in result:
+        for reply in result["messages"]:
+            await send_result(message, reply)
+        return
     buttons = [
         [InlineKeyboardButton(text=item["text"], callback_data=item["data"]) for item in row]
         for row in result["buttons"]

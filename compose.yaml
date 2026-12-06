@@ -28,6 +28,11 @@ services:
     depends_on:
       db:
         condition: service_healthy
+  stt:
+    image: gym-gigaam:local
+    extends:
+      file: compose.stt.yaml
+      service: ${STT_BACKEND:-local}
   bot:
     <<: *app
     environment:
@@ -37,12 +42,15 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL:-https://openrouter.ai/api/v1}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-openai/gpt-4.1-mini}
+      STT_BACKEND: ${STT_BACKEND:-local}
       STT_BASE_URL: ${STT_BASE_URL:-}
       STT_API_KEY: ${STT_API_KEY:-}
       STT_MODEL: ${STT_MODEL:-openai/whisper-large-v3}
     depends_on:
       migrate:
         condition: service_completed_successfully
+      stt:
+        condition: service_healthy
     restart: unless-stopped
   test-db:
     image: postgres:16

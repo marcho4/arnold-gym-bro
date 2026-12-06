@@ -10,7 +10,7 @@ import asyncio
 import json
 import tempfile
 import wave
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal, Mapping, Protocol
@@ -25,6 +25,7 @@ MAX_VOICE_BYTES = 8 * 1024 * 1024
 MAX_VOICE_SECONDS = 90
 FFMPEG_TIMEOUT = 30
 HTTP_TIMEOUT = httpx.Timeout(connect=10, read=45, write=30, pool=10)
+STT_TIMEOUT = httpx.Timeout(connect=10, read=120, write=30, pool=10)
 MAX_RETRY_DELAY = 2.0
 
 PositiveInt = Annotated[int, Field(ge=1)]
@@ -62,6 +63,7 @@ class WorkoutCommand(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     action: Literal["append", "repeat", "edit", "show", "clarify"]
+    training_date: date | None
     station: str | None
     sets: list[WorkoutSet]
     session_note: str | None
@@ -76,6 +78,12 @@ class WorkoutCommand(BaseModel):
         elif self.question is not None:
             raise ValueError("unexpected question on a completed command")
         return self
+
+
+class WorkoutMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    commands: list[WorkoutCommand] = Field(min_length=1)
 
 
 class Settings(Protocol):
@@ -121,13 +129,15 @@ class AI:
         self.client = client
         self.settings = settings
 
-    async def _post(self, url: str, api_key: str, **kwargs: Any) -> httpx.Response:
+    async def _post(
+        self, url: str, api_key: str, *, timeout: httpx.Timeout = HTTP_TIMEOUT, **kwargs: Any
+    ) -> httpx.Response:
         for attempt in range(2):
             try:
                 response = await self.client.post(
                     url,
-                    headers={"Authorization": f"Bearer {api_key}"},
-                    timeout=HTTP_TIMEOUT,
+                    headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+                    timeout=timeout,
                     **kwargs,
                 )
             except httpx.HTTPError as exc:
@@ -142,7 +152,7 @@ class AI:
             return response
         raise AssertionError("unreachable")
 
-    async def parse(self, text: str, context: Mapping[str, Any]) -> WorkoutCommand:
+    async def parse(self, text: str, context: Mapping[str, Any]) -> WorkoutMessage:
         response = await self._post(
             self.settings.llm_base_url.rstrip("/") + "/chat/completions",
             self.settings.llm_api_key,
@@ -163,9 +173,9 @@ class AI:
                 "response_format": {
                     "type": "json_schema",
                     "json_schema": {
-                        "name": "workout_command_v1",
+                        "name": "workout_message_v2",
                         "strict": True,
-                        "schema": WorkoutCommand.model_json_schema(),
+                        "schema": WorkoutMessage.model_json_schema(),
                     },
                 },
             },
@@ -184,7 +194,7 @@ class AI:
             content = message["content"]
             if not isinstance(content, str) or not content.strip():
                 raise ValueError("missing content")
-            return WorkoutCommand.model_validate_json(content)
+            return WorkoutMessage.model_validate_json(content)
         except (ValueError, KeyError, TypeError, AttributeError, ValidationError) as exc:
             raise AIResponseError("AI returned an invalid workout command") from exc
 
@@ -209,6 +219,7 @@ class AI:
                 response = await self._post(
                     self.settings.stt_base_url.rstrip("/") + "/audio/transcriptions",
                     self.settings.stt_api_key,
+                    timeout=STT_TIMEOUT,
                     data={
                         "model": self.settings.stt_model,
                         "language": "ru",
@@ -238,11 +249,15 @@ class AI:
                 "-hide_banner",
                 "-loglevel",
                 "error",
+                "-filter_threads",
+                "1",
                 "-y",
                 "-protocol_whitelist",
                 "file,pipe",
                 "-f",
                 "ogg",
+                "-threads",
+                "1",
                 "-i",
                 str(source),
                 "-map",
@@ -254,6 +269,8 @@ class AI:
                 "16000",
                 "-c:a",
                 "pcm_s16le",
+                "-threads",
+                "1",
                 "-t",
                 "90.1",
                 str(target),

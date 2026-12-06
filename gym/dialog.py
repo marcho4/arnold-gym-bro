@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import date
 import logging
 import re
@@ -28,7 +29,7 @@ def _number(value: Any) -> str:
 
 def _payload(command: Any) -> dict:
     if hasattr(command, "model_dump"):
-        return command.model_dump()
+        return command.model_dump(mode="json")
     if isinstance(command, dict):
         return deepcopy(command)
     raise ValueError("Parser returned an invalid command")
@@ -40,6 +41,24 @@ def _button(text: str, data: str) -> dict:
 
 def _result(text: str, buttons: list | None = None) -> dict:
     return {"text": text, "buttons": buttons or []}
+
+
+@dataclass
+class Mutation:
+    command: dict
+    arguments: dict
+
+
+def _training_day(value: str | None, message_day: date) -> date:
+    target = date.fromisoformat(value) if value else message_day
+    if target > message_day:
+        raise DomainError("future_date", "Для выполненных подходов укажите сегодня или прошедшую дату.")
+    return target
+
+
+def _pending_date(state):
+    draft = state.get("draft", {}).get("command", {})
+    return draft.get("training_date") or state.get("edit", {}).get("training_date")
 
 
 def _cb(day: date, op: str, card: dict | None = None, argument: int | None = None) -> str:
@@ -72,7 +91,7 @@ def _format_card(card: dict, title: str) -> str:
 
 
 class DialogService:
-    """All methods return JSON-safe ``{text, buttons}``; buttons have text/data.
+    """Return one JSON-safe reply or a messages array for a multi-exercise save.
 
     ``store`` is an async SQLAlchemy sessionmaker. ``parser`` is either an async
     callable or an object exposing ``parse(text, context)``. Dates are the dates
@@ -112,6 +131,14 @@ class DialogService:
                         dialog = await storage.get_dialog(owner_id)
                         domain = DomainService(session)
                         cards = await domain.dialog_cards(owner_id, day)
+                        context_day = _training_day(
+                            _pending_date(dialog["state"]) if dialog["day"] == day.isoformat() else None,
+                            day,
+                        )
+                        context_cards = (
+                            cards if context_day == day
+                            else await domain.dialog_cards(owner_id, context_day)
+                        )
                         before = deepcopy(dialog)
                 state = deepcopy(before["state"])
                 command = None
@@ -154,7 +181,7 @@ class DialogService:
                         "question": None,
                     }
                 if not simple and not pending_yesterday:
-                    context = self._context(state, cards, day, raw)
+                    context = self._context(state, cards, context_cards, day, context_day, raw)
                     parse = getattr(self.parser, "parse", self.parser)
                     command = _payload(await parse(raw, context))
                 async with self.store() as session:
@@ -170,6 +197,10 @@ class DialogService:
                         changed = current["version"] != before["version"] or self._versions(
                             cards
                         ) != self._versions(live_cards)
+                        if not changed and context_day != day:
+                            changed = self._versions(context_cards) != self._versions(
+                                await domain.dialog_cards(owner_id, context_day)
+                            )
                         if changed:
                             response = await self._fresh(
                                 domain,
@@ -220,11 +251,11 @@ class DialogService:
     def _versions(self, cards):
         return sorted((card["id"], card["revision"]) for card in cards)
 
-    def _context(self, state, cards, day, text):
+    def _context(self, state, cards, context_cards, day, context_day, text):
         name = state.get("current_station")
-        relevant = [c for c in cards if name and _normal(c["station"]) == _normal(name)]
-        today = next((c for c in relevant if c["date"] == day.isoformat()), None)
-        previous = next((c for c in relevant if c["date"] < day.isoformat()), None)
+        relevant = [c for c in context_cards if name and _normal(c["station"]) == _normal(name)]
+        today = next((c for c in relevant if c["date"] == context_day.isoformat()), None)
+        previous = next((c for c in relevant if c["date"] < context_day.isoformat()), None)
 
         # Only the selected station's working values are sent to the model.
         def working(card):
@@ -240,11 +271,14 @@ class DialogService:
             for station in names
             if station == name or any(word[:3] in stems for word in _normal(station).split())
         ]
+        draft = state.get("draft")
         return {
+            "message_date": day.isoformat(),
+            "session_date": context_day.isoformat(),
             "current_station": name,
             "current_session": working(today),
             "previous_session": working(previous),
-            "draft": state.get("draft"),
+            "draft": {k: v for k, v in draft.items() if k != "siblings"} if draft else None,
             "edit_mode": bool(state.get("edit")),
             "station_names": relevant_names,
         }
@@ -280,7 +314,7 @@ class DialogService:
         if normal == "/start":
             state.clear()
             return _result(
-                "Записывайте тренировку голосом или текстом. Например: «Жим у окна, 60 на 12, 70 на 8».\n\nГолос и текст обрабатывает AI-сервис. Без единицы считаю вес в кг. Уточняйте «на руку», «на сторону» или «свой вес».\n\nЧтобы открыть журнал, нажмите «Мои тренажёры».",
+                "Записывайте тренировку голосом или текстом. Можно назвать несколько упражнений и дату в одном сообщении. Например: «Вчера жим у окна 60 на 12 и тяга сидя 45 на 10».\n\nГолос и текст обрабатывает AI-сервис. Без единицы считаю вес в кг. Уточняйте «на руку», «на сторону» или «свой вес».\n\nЧтобы открыть журнал, нажмите «Мои тренажёры».",
                 [[_button("Мои тренажёры", _cb(day, "p", argument=0))]],
             )
         if normal == "/cancel":
@@ -300,7 +334,7 @@ class DialogService:
             if normal in ("нет", "отмена"):
                 state.pop("draft", None)
                 return await self._fresh(domain, owner, day, state, "Повтор отменён.")
-            source = next((c for c in cards if c["id"] == draft["source_id"]), None)
+            source = await domain.get_entry(owner, draft["source_id"])
             if not source:
                 return await self._fresh(
                     domain, owner, day, state, "Предыдущая запись изменилась. Напишите ввод заново."
@@ -311,6 +345,87 @@ class DialogService:
             )
         if command is None:
             return _result("Напишите название тренажёра и подходы.")
+        return await self._commands(
+            storage, domain, update_id, owner, day, raw, state, cards,
+            command.get("commands", [command]), common,
+        )
+
+    async def _commands(self, storage, domain, update_id, owner, day, raw, state, cards, commands, common):
+        draft = state.get("draft", {})
+        before, after = draft.get("siblings", [[], []])
+        # A history request can interrupt a draft. A bare station name can complete it.
+        if len(commands) == 1 and commands[0]["action"] == "show" and (
+            _normal(raw).strip(" .!«»") != _normal(commands[0].get("station") or "")
+        ):
+            before, after = [], []
+        all_commands = [*before, *commands, *after]
+        batch = len(all_commands) > 1
+        mutations = []
+        for index, item in enumerate(all_commands):
+            focused = index == len(before)
+            item_state = deepcopy(state) if focused else {}
+            if batch:
+                # Each exercise must identify its own station.
+                item_state.pop("current_station", None)
+            planned = await self._plan_command(
+                storage, domain, update_id, owner, day,
+                raw if focused else draft.get("text", raw),
+                item_state, cards, item, common, batch,
+            )
+            if isinstance(planned, Mutation):
+                mutations.append(planned)
+                continue
+            if batch:
+                if item_state.get("draft"):
+                    item_state["draft"]["siblings"] = [
+                        all_commands[:index], all_commands[index + 1:]
+                    ]
+                station = item.get("station") or f"Упражнение №{index + 1}"
+                planned["text"] = (
+                    f"{station} · {item.get('training_date') or day.isoformat()}\n"
+                    f"{planned['text']}\n\nУпражнения из сообщения пока не записаны."
+                )
+            state.clear()
+            state.update(item_state)
+            return planned
+
+        results = []
+        revisions = {}
+        for mutation in mutations:
+            target = mutation.arguments["training_date"]
+            key = (_normal(mutation.command["station"]), target)
+            if key in revisions:
+                mutation.arguments["expected_revision"] = revisions[key]
+            card = await domain.apply(owner, mutation.command, **mutation.arguments)
+            revisions[key] = card["revision"]
+            action = mutation.command["action"]
+            await self._event(
+                storage, owner, target, update_id,
+                "entry_corrected" if action == "edit" else "entry_saved",
+                {
+                    "station_id": card["station_id"],
+                    "entry_id": card["id"],
+                    "revision": card["revision"],
+                    "set_count": len(card["sets"] if action == "repeat" else mutation.command["sets"]),
+                    "copied": action == "repeat",
+                    **common,
+                },
+            )
+            state.pop("draft", None)
+            state.pop("edit", None)
+            state["current_station"] = card["station"]
+            results.append(await self._station_view(
+                domain, owner, card["station"], await domain.dialog_cards(owner, target),
+                day, state, "Исправлено." if action == "edit" else "Записано.", target_day=target,
+            ))
+        return {"messages": results} if batch else results[0]
+
+    async def _plan_command(
+        self, storage, domain, update_id, owner, day, raw, state, cards, command, common, batch,
+    ):
+        draft = state.get("draft") or {}
+        target = _training_day(command.get("training_date") or _pending_date(state), day)
+        command["training_date"] = target.isoformat()
         explicit_station = command.get("station")
         if state.get("edit") and command["action"] in ("append", "edit"):
             command["action"] = "edit"
@@ -332,7 +447,7 @@ class DialogService:
             buttons = [
                 [_button(c["station"], _cb(day, "c", c) + ":" + token)] for c in candidates[:8]
             ]
-            await self._event(storage, owner, day, update_id, "clarification_requested", common)
+            await self._event(storage, owner, target, update_id, "clarification_requested", common)
             return _result("Какой тренажёр вы имеете в виду?", buttons)
         if candidates:
             name = candidates[0]["station"]
@@ -367,6 +482,8 @@ class DialogService:
                 if command.get(key) is None and prior.get(key) is not None:
                     command[key] = prior[key]
         action = command["action"]
+        if target != day:
+            cards = await domain.dialog_cards(owner, target)
         if action == "show" and name:
             state.pop("draft", None)
             state.pop("edit", None)
@@ -380,10 +497,10 @@ class DialogService:
                     "history_requested",
                     {"station_id": known["station_id"], **common},
                 )
-            return await self._station_view(domain, owner, name, cards, day, state)
+            return await self._station_view(domain, owner, name, cards, day, state, target_day=target)
         matching = [c for c in cards if name and _normal(c["station"]) == _normal(name)]
-        today = next((c for c in matching if c["date"] == day.isoformat()), None)
-        previous = next((c for c in matching if c["date"] < day.isoformat()), None)
+        today = next((c for c in matching if c["date"] == target.isoformat()), None)
+        previous = next((c for c in matching if c["date"] < target.isoformat()), None)
         positional = any(item.get("position") is not None for item in command["sets"])
         if today and positional and action == "append" and not state.get("edit") and not prior:
             return await self._station_view(
@@ -394,6 +511,7 @@ class DialogService:
                 day,
                 state,
                 "Чтобы изменить сохранённые значения, нажмите «Исправить».",
+                target_day=target,
             )
         # A sparse model patch identifies a set but cannot confirm the rest of the session.
         explicit_copy = re.search(
@@ -440,36 +558,30 @@ class DialogService:
             and command.get("session_note") is None
             and command.get("next_time") is None
         ):
-            question = question or "Что исправить в сегодняшней записи?"
+            question = question or "Что исправить в этой записи?"
         if (
             action == "edit"
             and len(command.get("sets", [])) > 0
             and any(s.get("position") is None for s in command["sets"])
         ):
-            matching_today = next(
-                (
-                    c
-                    for c in cards
-                    if name
-                    and _normal(c["station"]) == _normal(name)
-                    and c["date"] == day.isoformat()
-                ),
-                None,
-            )
-            if matching_today and len(matching_today["sets"]) != 1:
+            if today and len(today["sets"]) != 1:
                 question = question or "Укажите номер подхода, который нужно исправить."
+        if implicit and batch:
+            question = "Какие подходы выполнены на этом тренажёре? Укажите вес и повторы."
+            command.update(action="append", sets=[])
         if question:
             token = secrets.token_hex(4)
             state["draft"] = {"command": command, "text": raw, "kind": "clarify", "token": token}
-            await self._event(storage, owner, day, update_id, "clarification_requested", common)
+            await self._event(storage, owner, target, update_id, "clarification_requested", common)
             return _result(question, [[_button("Отменить ввод", _cb(day, "x") + ":" + token)]])
         # A partial correction of yesterday must never silently materialize all sets.
         if implicit:
             shown = state.get("shown")
             fully_named = explicit_station and _normal(name) in _normal(raw)
-            destination = await domain.get_destination(owner, name, day)
+            destination = await domain.get_destination(owner, name, target)
             if (
                 shown
+                and shown.get("date", day.isoformat()) == target.isoformat()
                 and _normal(shown.get("station", "")) == _normal(name)
                 and not fully_named
                 and (
@@ -491,6 +603,7 @@ class DialogService:
                     day,
                     state,
                     "Запись изменилась с момента просмотра. Проверьте свежую карточку и повторите ввод.",
+                    target_day=target,
                 )
             command["action"] = "repeat"
             token = secrets.token_hex(4)
@@ -504,7 +617,7 @@ class DialogService:
                 "destination_revision": destination_revision,
                 "token": token,
             }
-            await self._event(storage, owner, day, update_id, "clarification_requested", common)
+            await self._event(storage, owner, target, update_id, "clarification_requested", common)
             return _result(
                 "Остальные подходы выполнены как в прошлый раз? Подтвердите повтор, и я внесу указанное изменение.",
                 [
@@ -525,10 +638,11 @@ class DialogService:
                 cards,
                 day,
                 state,
-                "На сегодня уже есть запись. Можно добавить подходы или исправить её.",
+                "За этот день уже есть запись. Можно добавить подходы или исправить её.",
+                target_day=target,
             )
         if action == "edit" and not today:
-            return _result("Сегодня ещё нет записи для исправления. Напишите сегодняшние подходы.")
+            return _result(f"За {target.isoformat()} ещё нет записи для исправления. Напишите подходы.")
         if action == "edit" and not state.get("edit"):
             return await self._station_view(
                 domain,
@@ -538,6 +652,7 @@ class DialogService:
                 day,
                 state,
                 "Чтобы изменить сохранённые значения, нажмите «Исправить».",
+                target_day=target,
             )
         edit = state.get("edit")
         if edit and (
@@ -552,10 +667,11 @@ class DialogService:
                 day,
                 state,
                 "Запись уже изменилась. Откройте исправление ещё раз.",
+                target_day=target,
             )
-        destination = await domain.get_destination(owner, name, day)
+        destination = await domain.get_destination(owner, name, target)
         kwargs = {
-            "training_date": day,
+            "training_date": target,
             "expected_revision": destination["revision"] if destination else 0,
         }
         if action == "repeat":
@@ -565,7 +681,12 @@ class DialogService:
                 )
             shown = state.get("shown")
             fully_named = explicit_station and _normal(name) in _normal(raw)
-            if shown and _normal(shown.get("station", "")) == _normal(name) and not fully_named:
+            if (
+                shown
+                and shown.get("date", day.isoformat()) == target.isoformat()
+                and _normal(shown.get("station", "")) == _normal(name)
+                and not fully_named
+            ):
                 if (
                     shown.get("source_id"),
                     shown.get("source_revision"),
@@ -583,41 +704,13 @@ class DialogService:
                         day,
                         state,
                         "Запись изменилась с момента просмотра. Проверьте свежую карточку и повторите ввод.",
+                        target_day=target,
                     )
             kwargs.update(source_id=previous["id"], source_revision=previous["revision"])
         prepared = self._prepare(
             command, today if action == "edit" else previous if action == "repeat" else None
         )
-        card = await domain.apply(owner, prepared, **kwargs)
-        await self._event(
-            storage,
-            owner,
-            day,
-            update_id,
-            "entry_corrected" if action == "edit" else "entry_saved",
-            {
-                "station_id": card["station_id"],
-                "entry_id": card["id"],
-                "revision": card["revision"],
-                "set_count": len(card["sets"])
-                if action == "repeat"
-                else len(command.get("sets", [])),
-                "copied": action == "repeat",
-                **common,
-            },
-        )
-        state.pop("draft", None)
-        state.pop("edit", None)
-        live = await domain.dialog_cards(owner, day)
-        return await self._station_view(
-            domain,
-            owner,
-            name,
-            live,
-            day,
-            state,
-            "Исправлено." if action == "edit" else "Записано.",
-        )
+        return Mutation(prepared, kwargs)
 
     def _incomplete(self, item, action):
         if action == "edit":
@@ -713,22 +806,25 @@ class DialogService:
             rows,
         )
 
-    async def _station_view(self, domain, owner, name, cards, day, state, prefix=None):
+    async def _station_view(self, domain, owner, name, cards, day, state, prefix=None, *, target_day=None):
+        target = target_day or day
         history = [c for c in cards if _normal(c["station"]) == _normal(name)]
-        today = next((c for c in history if c["date"] == day.isoformat()), None)
-        previous = next((c for c in history if c["date"] < day.isoformat()), None)
-        destination = await domain.get_destination(owner, name, day)
+        today = next((c for c in history if c["date"] == target.isoformat()), None)
+        previous = next((c for c in history if c["date"] < target.isoformat()), None)
+        destination = await domain.get_destination(owner, name, target)
         state["shown"] = {
             "station": name,
+            "date": target.isoformat(),
             "source_id": previous["id"] if previous else None,
             "source_revision": previous["revision"] if previous else None,
             "destination_revision": destination["revision"] if destination else 0,
         }
         parts = [prefix] if prefix else []
+        title = f"Сегодня · {day.isoformat()}" if target == day else f"Тренировка · {target.isoformat()}"
         parts.append(
-            _format_card(today, f"Сегодня · {day.isoformat()}")
+            _format_card(today, title)
             if today
-            else f"{name}\nСегодня · {day.isoformat()}\nЗаписи пока нет."
+            else f"{name}\n{title}\nЗаписи пока нет."
         )
         if previous:
             parts.append(_format_card(previous, f"В прошлый раз · {previous['date']}"))
@@ -737,7 +833,7 @@ class DialogService:
             rows.append([_button("Исправить", _cb(day, "e", today))])
             if await domain.undo_available(owner, today["id"], today["revision"]):
                 rows.append([_button("Отменить последнее изменение", _cb(day, "u", today))])
-        elif previous:
+        elif previous and target == day:
             expected = destination["revision"] if destination else 0
             rows.append([_button("Повторить как тогда", _cb(day, "r", previous) + f":{expected}")])
         if history:
@@ -853,6 +949,8 @@ class DialogService:
             command = deepcopy(draft.get("command") or {})
             command["station"] = card["station"]
             state.pop("draft", None)
+            if draft.get("siblings"):
+                state["draft"] = {"siblings": draft["siblings"], "text": draft["text"]}
             return await self._dispatch(
                 storage,
                 domain,
@@ -867,28 +965,22 @@ class DialogService:
                 origin="button",
             )
         if op == "e":
-            if card["date"] != day.isoformat():
-                return await self._station_view(
-                    domain,
-                    owner,
-                    card["station"],
-                    cards,
-                    day,
-                    state,
-                    "Исправлять можно сегодняшнюю запись.",
-                )
             state["current_station"] = card["station"]
             token = secrets.token_hex(4)
             state.pop("draft", None)
-            state["edit"] = {"id": card_id, "revision": revision, "token": token}
+            state["edit"] = {
+                "id": card_id, "revision": revision, "token": token, "training_date": card["date"]
+            }
             prompt = (
                 "Что исправить? Например: «В последнем подходе 9 повторов» или «Во втором 65 кг»."
             )
-            return _result(prompt, [[_button("Отменить ввод", _cb(day, "x") + ":" + token)]])
+            return _result(
+                f"{card['station']} · {card['date']}\n{prompt}",
+                [[_button("Отменить ввод", _cb(day, "x") + ":" + token)]],
+            )
         if op == "u":
-            if card["date"] != day.isoformat() or not await domain.undo_available(
-                owner, card_id, revision
-            ):
+            target = date.fromisoformat(card["date"])
+            if not await domain.undo_available(owner, card_id, revision):
                 return await self._station_view(
                     domain,
                     owner,
@@ -900,12 +992,12 @@ class DialogService:
                 )
             state["current_station"] = card["station"]
             restored = await domain.undo(
-                owner, station=card["station"], training_date=day, expected_revision=revision
+                owner, station=card["station"], training_date=target, expected_revision=revision
             )
             await self._event(
                 storage,
                 owner,
-                day,
+                target,
                 update_id,
                 "entry_undone",
                 {
@@ -917,20 +1009,26 @@ class DialogService:
             )
             state.pop("draft", None)
             state.pop("edit", None)
-            return await self._fresh(domain, owner, day, state, "Последнее изменение отменено.")
+            return await self._station_view(
+                domain, owner, card["station"], await domain.dialog_cards(owner, target),
+                day, state, "Последнее изменение отменено.", target_day=target,
+            )
         if op in ("r", "y"):
+            target = _training_day(_pending_date(state) if op == "y" else None, day)
+            if target != day:
+                cards = await domain.dialog_cards(owner, target)
             if any(
-                c["station_id"] == card["station_id"] and c["date"] == day.isoformat()
+                c["station_id"] == card["station_id"] and c["date"] == target.isoformat()
                 for c in cards
             ):
                 return await self._station_view(
-                    domain, owner, card["station"], cards, day, state, "На сегодня уже есть запись."
+                    domain, owner, card["station"], cards, day, state, "За этот день уже есть запись.", target_day=target
                 )
             previous = next(
                 (
                     c
                     for c in cards
-                    if c["station_id"] == card["station_id"] and c["date"] < day.isoformat()
+                    if c["station_id"] == card["station_id"] and c["date"] < target.isoformat()
                 ),
                 None,
             )
@@ -943,6 +1041,7 @@ class DialogService:
                     day,
                     state,
                     "Предыдущая запись изменилась. Используйте свежую кнопку повтора.",
+                    target_day=target,
                 )
             command = {
                 "action": "repeat",
@@ -951,7 +1050,7 @@ class DialogService:
                 "session_note": None,
                 "next_time": None,
             }
-            destination = await domain.get_destination(owner, card["station"], day)
+            destination = await domain.get_destination(owner, card["station"], target)
             try:
                 destination_revision = int(parts[5])
             except (ValueError, IndexError):
@@ -965,6 +1064,7 @@ class DialogService:
                     day,
                     state,
                     "Запись уже менялась. Используйте свежую кнопку повтора.",
+                    target_day=target,
                 )
             if op == "y":
                 draft = state.get("draft") or {}
@@ -984,13 +1084,14 @@ class DialogService:
                         day,
                         state,
                         "Подтверждение устарело. Напишите изменение заново.",
+                        target_day=target,
                     )
                 command = deepcopy(draft["command"])
             state["current_station"] = card["station"]
             saved = await domain.apply(
                 owner,
                 self._prepare(command, card),
-                training_date=day,
+                training_date=target,
                 expected_revision=destination_revision,
                 source_id=card_id,
                 source_revision=revision,
@@ -998,7 +1099,7 @@ class DialogService:
             await self._event(
                 storage,
                 owner,
-                day,
+                target,
                 update_id,
                 "entry_saved",
                 {
@@ -1012,8 +1113,9 @@ class DialogService:
             )
             state.pop("draft", None)
             state.pop("edit", None)
-            return await self._fresh(
-                domain, owner, day, state, "Записано. Скопированы только рабочие значения подходов."
+            return await self._station_view(
+                domain, owner, card["station"], await domain.dialog_cards(owner, target),
+                day, state, "Записано. Скопированы только рабочие значения подходов.", target_day=target,
             )
         return await self._fresh(domain, owner, day, state, "Кнопка недоступна.")
 

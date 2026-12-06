@@ -1,0 +1,12 @@
+services:
+  local:
+    build: ./stt
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+    restart: unless-stopped
+  api:
+    scale: 0
+    pull_policy: never

@@ -30,13 +30,22 @@ class Settings:
     def load(cls):
         url = os.getenv("LLM_BASE_URL") or "https://openrouter.ai/api/v1"
         key = os.getenv("LLM_API_KEY", "")
+        backend = os.getenv("STT_BACKEND") or "local"
+        if backend == "local":
+            stt_url, stt_key, stt_model = "http://stt:8080/v1", "", "gigaam-v3-e2e-ctc"
+        elif backend == "api":
+            stt_url = os.getenv("STT_BASE_URL") or url
+            stt_key = os.getenv("STT_API_KEY") or key
+            stt_model = os.getenv("STT_MODEL") or "openai/whisper-large-v3"
+        else:
+            raise ValueError("STT_BACKEND должен быть local или api")
         return cls(
             telegram_token=os.getenv("TELEGRAM_BOT_TOKEN", ""),
             timezone=ZoneInfo(os.getenv("APP_TIMEZONE") or "Europe/Moscow"),
             llm_base_url=url,
             llm_api_key=key,
             llm_model=os.getenv("LLM_MODEL") or "openai/gpt-4.1-mini",
-            stt_base_url=os.getenv("STT_BASE_URL") or url,
-            stt_api_key=os.getenv("STT_API_KEY") or key,
-            stt_model=os.getenv("STT_MODEL") or "openai/whisper-large-v3",
+            stt_base_url=stt_url,
+            stt_api_key=stt_key,
+            stt_model=stt_model,
         )

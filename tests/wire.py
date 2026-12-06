@@ -32,9 +32,10 @@ def item(kg=None, reps=None, load_kind=None, position=None, rir=None, note=None)
     return dict(position=position, kg=kg, reps=reps, load_kind=load_kind, rir=rir, note=note)
 
 
-def command(action, station=None, sets=(), session_note=None, next_time=None, question=None):
+def command(action, station=None, sets=(), session_note=None, next_time=None, question=None, training_date=None):
     return dict(
         action=action,
+        training_date=training_date,
         station=station,
         sets=list(sets),
         session_note=session_note,
@@ -81,6 +82,8 @@ def ogg():
             "ffmpeg",
             "-v",
             "error",
+            "-filter_threads",
+            "1",
             "-f",
             "s16le",
             "-ar",
@@ -199,10 +202,11 @@ async def chat(ogg):
         message = json.loads(json.loads(request.content)["messages"][1]["content"])
         calls["texts"].append(message["text"])
         answer = calls["answers"][message["text"]]
+        content = json.dumps({"commands": answer if isinstance(answer, list) else [answer]})
         return httpx.Response(
             200,
             json={
-                "choices": [{"message": {"content": json.dumps(answer)}, "finish_reason": "stop"}]
+                "choices": [{"message": {"content": content}, "finish_reason": "stop"}]
             },
         )
 

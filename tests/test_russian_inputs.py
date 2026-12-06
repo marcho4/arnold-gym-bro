@@ -145,24 +145,81 @@ async def test_partial_numbers_merge_after_restart_but_cancel_discards_them(chat
     assert await chat.cards() == before
 
 
-async def test_two_exercises_ask_for_separate_messages_without_partial_save(chat):
+@pytest.mark.parametrize("input_kind", ["text", "voice"])
+async def test_two_exercises_backdated_replay_and_undated_followup(chat, input_kind):
     first = "Жим сидя 50 на 10"
-    multiple = "Жим сидя 55 на 10 и тяга сидя 60 на 12"
+    multiple = "Вчера жим сидя 55 на 10 и тяга сидя 60 на 12"
+    yesterday = "2026-01-05"
     chat.providers["answers"].update(
         {
             first: command("append", "Жим сидя", [item(50, 10, "kg")]),
-            multiple: command("clarify", question="Пришлите каждое упражнение по отдельности."),
+            multiple: [
+                command("append", "Жим сидя", [item(55, 10, "kg")], training_date=yesterday),
+                command("append", "Тяга сидя", [item(60, 12, "kg")], training_date=yesterday),
+            ],
         }
     )
     await chat.send(first)
-    before = await chat.cards()
-    reply = await chat.send(multiple)
-    assert "по отдельности" in reply.text
-    assert await chat.cards() == before
-    assert [event.event_type for event in await chat.events()] == [
-        "entry_saved",
-        "clarification_requested",
+    chat.now += timedelta(minutes=2)  # Jan 6 in Moscow, still Jan 5 in UTC
+    chat.providers["transcript"] = multiple
+    uid = next(chat.ids)
+    args = {"text": multiple} if input_kind == "text" else {"voice": {}}
+    await chat.send(uid=uid, **args)
+    replies = chat.telegram.sent[-2:]
+    assert ["Жим сидя" in replies[0].text, "Тяга сидя" in replies[1].text] == [True, True]
+    assert all(yesterday in r.text and "Сегодня" not in r.text for r in replies)
+    chat.restart()
+    await chat.send(uid=uid, **args)
+    assert [r.text for r in chat.telegram.sent[-2:]] == [r.text for r in replies]
+    assert chat.providers["texts"].count(multiple) == 1
+    cards = {c["station"]: c for c in await chat.cards()}
+    assert all(c["date"] == yesterday for c in cards.values())
+    assert [s["kg"] for s in cards["Жим сидя"]["sets"]] == [50, 55]
+    assert [s["kg"] for s in cards["Тяга сидя"]["sets"]] == [60]
+    events = await chat.events()
+    assert [(e.properties["training_date"], e.properties["input_type"]) for e in events[1:]] == [
+        (yesterday, input_kind), (yesterday, input_kind)
     ]
+    chat.providers["answers"]["65 на 8"] = command("append", sets=[item(65, 8, "kg")])
+    await chat.send("65 на 8")
+    current = (await chat.cards())[0]
+    assert (current["station"], current["date"], current["sets"][0]["kg"]) == ("Тяга сидя", "2026-01-06", 65)
+
+
+async def test_dated_batch_clarification_survives_restart_and_can_be_undone(chat):
+    phrase = "31 декабря жим 50 на 8, тяга 30 кг и присед 45 на 10"
+    target = "2025-12-31"
+    chat.providers["answers"][phrase] = [
+        command("append", "Жим", [item(50, 8, "kg")], training_date=target),
+        command("append", "Тяга", [item(30, load_kind="kg")], training_date=target),
+        command("append", "Присед", [item(45, 10, "kg")], training_date=target),
+    ]
+    question = await chat.send(phrase)
+    assert "Тяга" in question.text and "повторы" in question.text
+    assert not await chat.cards()
+    chat.restart()
+    chat.providers["answers"]["12 раз"] = command("append", sets=[item(reps=12)])
+    reply = await chat.send("12 раз")
+    cards = {c["station"]: c for c in await chat.cards()}
+    assert len(cards) == 3 and all(c["date"] == target for c in cards.values())
+    assert [(s["kg"], s["reps"]) for s in cards["Тяга"]["sets"]] == [(30, 12)]
+    await chat.send(data=chat.button(reply, "Исправить"))
+    chat.providers["answers"]["в последнем 9"] = command("edit", sets=[item(reps=9, position=-1)])
+    edited = await chat.send("в последнем 9")
+    assert target in edited.text and "45 кг × 9" in edited.text
+    undone = await chat.send(data=chat.button(edited, "Отменить последнее изменение"))
+    assert target in undone.text and "45 кг × 10" in undone.text
+
+
+async def test_future_date_in_second_exercise_prevents_entire_save(chat):
+    phrase = "Жим сегодня и тяга завтра"
+    chat.providers["answers"][phrase] = [
+        command("append", "Жим", [item(50, 8, "kg")]),
+        command("append", "Тяга", [item(40, 12, "kg")], training_date="2026-01-06"),
+    ]
+    reply = await chat.send(phrase)
+    assert "прошедшую дату" in reply.text
+    assert not await chat.cards()
 
 
 @pytest.mark.parametrize(

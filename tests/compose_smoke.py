@@ -23,6 +23,7 @@ OWNER = 987654321
 def command(kg=None, reps=None):
     return {
         "action": "append",
+        "training_date": None,
         "station": "Жим сидя" if kg == 60 else None,
         "sets": [
             {
@@ -107,7 +108,7 @@ async def serve():
                     {
                         "finish_reason": "stop",
                         "message": {
-                            "content": json.dumps(answer, ensure_ascii=False),
+                            "content": json.dumps({"commands": [answer]}, ensure_ascii=False),
                         },
                     }
                 ]
