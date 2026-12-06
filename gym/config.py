@@ -1,0 +1,42 @@
+import os
+from dataclasses import dataclass
+from zoneinfo import ZoneInfo
+
+from sqlalchemy.engine import URL
+
+
+def database_url() -> str:
+    return URL.create(
+        "postgresql+asyncpg",
+        username=os.getenv("POSTGRES_USER", "gym"),
+        password=os.getenv("POSTGRES_PASSWORD", "change-me"),
+        host=os.getenv("POSTGRES_HOST", "db"),
+        database=os.getenv("POSTGRES_DB", "gym"),
+    ).render_as_string(hide_password=False)
+
+
+@dataclass(frozen=True)
+class Settings:
+    telegram_token: str
+    timezone: ZoneInfo
+    llm_base_url: str
+    llm_api_key: str
+    llm_model: str
+    stt_base_url: str
+    stt_api_key: str
+    stt_model: str
+
+    @classmethod
+    def load(cls):
+        url = os.getenv("LLM_BASE_URL") or "https://openrouter.ai/api/v1"
+        key = os.getenv("LLM_API_KEY", "")
+        return cls(
+            telegram_token=os.getenv("TELEGRAM_BOT_TOKEN", ""),
+            timezone=ZoneInfo(os.getenv("APP_TIMEZONE") or "Europe/Moscow"),
+            llm_base_url=url,
+            llm_api_key=key,
+            llm_model=os.getenv("LLM_MODEL") or "openai/gpt-4.1-mini",
+            stt_base_url=os.getenv("STT_BASE_URL") or url,
+            stt_api_key=os.getenv("STT_API_KEY") or key,
+            stt_model=os.getenv("STT_MODEL") or "openai/whisper-large-v3",
+        )

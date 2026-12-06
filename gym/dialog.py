@@ -1,0 +1,1038 @@
+"""Private-chat conversation flow. Telegram and model calls live outside this module."""
+
+from __future__ import annotations
+
+import asyncio
+from copy import deepcopy
+from datetime import date
+import logging
+import re
+import secrets
+from weakref import WeakValueDictionary
+from typing import Any
+
+
+from gym.db import ConflictError, Storage
+from gym.domain import DomainError, DomainService
+
+log = logging.getLogger(__name__)
+
+
+def _normal(value: str) -> str:
+    return " ".join(value.casefold().split())
+
+
+def _number(value: Any) -> str:
+    return f"{value:g}" if isinstance(value, (int, float)) else str(value)
+
+
+def _payload(command: Any) -> dict:
+    if hasattr(command, "model_dump"):
+        return command.model_dump()
+    if isinstance(command, dict):
+        return deepcopy(command)
+    raise ValueError("Parser returned an invalid command")
+
+
+def _button(text: str, data: str) -> dict:
+    return {"text": text, "data": data}
+
+
+def _result(text: str, buttons: list | None = None) -> dict:
+    return {"text": text, "buttons": buttons or []}
+
+
+def _cb(day: date, op: str, card: dict | None = None, argument: int | None = None) -> str:
+    value = f"g:{day:%Y%m%d}:{op}"
+    if card is not None:
+        return f"{value}:{card['id']}:{card['revision']}"
+    return f"{value}:{argument}" if argument is not None else value
+
+
+def _format_card(card: dict, title: str) -> str:
+    lines = [title, card["station"]]
+    for index, item in enumerate(card.get("sets", []), 1):
+        load = item.get("load_kind")
+        if load == "bodyweight":
+            weight = "свой вес"
+        else:
+            suffix = {"kg_per_hand": "кг на руку", "kg_per_side": "кг на сторону"}.get(load, "кг")
+            weight = f"{_number(item.get('kg'))} {suffix}"
+        line = f"{item.get('position', index)}. {weight} × {item['reps']}"
+        if item.get("rir") is not None:
+            line += f" · RIR {item['rir']}"
+        if item.get("note"):
+            line += f" · {item['note']}"
+        lines.append(line)
+    if card.get("session_note"):
+        lines.append(f"Ощущения: {card['session_note']}")
+    if card.get("next_time"):
+        lines.append(f"На следующий раз: {card['next_time']}")
+    return "\n".join(lines)
+
+
+class DialogService:
+    """All methods return JSON-safe ``{text, buttons}``; buttons have text/data.
+
+    ``store`` is an async SQLAlchemy sessionmaker. ``parser`` is either an async
+    callable or an object exposing ``parse(text, context)``. Dates are the dates
+    supplied by the Telegram adapter, never inferred from the server clock.
+    """
+
+    def __init__(self, store, parser):
+        self.store = store
+        self.parser = parser
+        self._locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
+
+    async def replay(self, update_id: int, owner_id: int) -> dict | None:
+        async with self.store() as session:
+            return await Storage(session).get_processed(update_id, owner_id)
+
+    async def handle_input(
+        self, update_id: int, owner_id: int, day: date, text: str, input_type: str = "text"
+    ) -> dict:
+        return await self._handle(update_id, owner_id, day, text, input_type)
+
+    async def handle_callback(self, update_id: int, owner_id: int, day: date, data: str) -> dict:
+        return await self._handle(update_id, owner_id, day, data, "button")
+
+    async def handle_failure(self, update_id: int, owner_id: int, day: date, reason: str) -> dict:
+        return await self._handle(update_id, owner_id, day, reason, "failure")
+
+    async def _handle(self, update_id, owner_id, day, raw, input_type):
+        lock = self._locks.setdefault(update_id, asyncio.Lock())
+        async with lock:
+            try:
+                async with self.store() as session:
+                    async with session.begin():
+                        storage = Storage(session)
+                        saved = await storage.get_processed(update_id, owner_id)
+                        if saved is not None:
+                            return saved
+                        dialog = await storage.get_dialog(owner_id)
+                        domain = DomainService(session)
+                        cards = await domain.dialog_cards(owner_id, day)
+                        before = deepcopy(dialog)
+                state = deepcopy(before["state"])
+                command = None
+                simple = input_type in ("button", "failure") or _normal(raw).split("@")[0] in (
+                    "/start",
+                    "/cancel",
+                    "/history",
+                    "мои тренажёры",
+                )
+                rollover = bool(before.get("day") and str(before["day"]) != day.isoformat())
+                if rollover:
+                    state = {}
+                pending_yesterday = rollover and (
+                    before["state"].get("draft") or before["state"].get("edit")
+                )
+                confirmation_reply = state.get("draft", {}).get(
+                    "kind"
+                ) == "confirm_repeat" and _normal(raw) in (
+                    "да",
+                    "да, повторить",
+                    "подтверждаю",
+                    "нет",
+                    "отмена",
+                )
+                exact_repeat = (
+                    input_type != "button"
+                    and not pending_yesterday
+                    and not state.get("draft")
+                    and not state.get("edit")
+                    and _normal(raw) in ("всё как тогда", "все как тогда", "повторить как тогда")
+                )
+                simple = simple or confirmation_reply or exact_repeat
+                if exact_repeat:
+                    command = {
+                        "action": "repeat",
+                        "station": None,
+                        "sets": [],
+                        "session_note": None,
+                        "next_time": None,
+                        "question": None,
+                    }
+                if not simple and not pending_yesterday:
+                    context = self._context(state, cards, day, raw)
+                    parse = getattr(self.parser, "parse", self.parser)
+                    command = _payload(await parse(raw, context))
+                async with self.store() as session:
+                    async with session.begin():
+                        storage = Storage(session)
+                        await storage.lock_owner(owner_id)
+                        saved = await storage.get_processed(update_id, owner_id)
+                        if saved is not None:
+                            return saved
+                        current = await storage.get_dialog(owner_id)
+                        domain = DomainService(session)
+                        live_cards = await domain.dialog_cards(owner_id, day)
+                        changed = current["version"] != before["version"] or self._versions(
+                            cards
+                        ) != self._versions(live_cards)
+                        if changed:
+                            response = await self._fresh(
+                                domain,
+                                owner_id,
+                                day,
+                                current["state"],
+                                "Запись уже изменилась. Показываю актуальные данные.",
+                            )
+                        elif pending_yesterday and not simple:
+                            response = _result(
+                                "Начался новый день. Незавершённый ввод сброшен. Напишите тренажёр и сегодняшние подходы заново."
+                            )
+                        else:
+                            response = await self._dispatch(
+                                storage,
+                                domain,
+                                update_id,
+                                owner_id,
+                                day,
+                                raw,
+                                input_type,
+                                state,
+                                live_cards,
+                                command,
+                            )
+                        if not changed and (
+                            state != current["state"] or before["day"] != day.isoformat()
+                        ):
+                            await storage.save_dialog(
+                                owner_id, day, state, expected_version=before["version"]
+                            )
+                        await storage.record_processed(update_id, owner_id, response)
+                        return response
+            except (DomainError, ConflictError) as error:
+                return await self._persist_error(update_id, owner_id, day, str(error), input_type)
+            except Exception as exc:
+                log.warning(
+                    "processing_failed update_id=%d error=%s", update_id, type(exc).__name__
+                )
+                return await self._persist_error(
+                    update_id,
+                    owner_id,
+                    day,
+                    "Не удалось обработать запись. Попробуйте ещё раз.",
+                    input_type,
+                )
+
+    def _versions(self, cards):
+        return sorted((card["id"], card["revision"]) for card in cards)
+
+    def _context(self, state, cards, day, text):
+        name = state.get("current_station")
+        relevant = [c for c in cards if name and _normal(c["station"]) == _normal(name)]
+        today = next((c for c in relevant if c["date"] == day.isoformat()), None)
+        previous = next((c for c in relevant if c["date"] < day.isoformat()), None)
+
+        # Only the selected station's working values are sent to the model.
+        def working(card):
+            if not card:
+                return None
+            return {key: deepcopy(card[key]) for key in ("station", "date", "sets", "revision")}
+
+        # Match short stems so «на жиме» includes the personal «Жим у окна».
+        stems = {word[:3] for word in re.findall(r"[^\W_]+", _normal(text)) if len(word) >= 3}
+        names = dict.fromkeys(card["station"] for card in cards)
+        relevant_names = [
+            station
+            for station in names
+            if station == name or any(word[:3] in stems for word in _normal(station).split())
+        ]
+        return {
+            "current_station": name,
+            "current_session": working(today),
+            "previous_session": working(previous),
+            "draft": state.get("draft"),
+            "edit_mode": bool(state.get("edit")),
+            "station_names": relevant_names,
+        }
+
+    async def _event(self, storage, owner, day, update_id, kind, payload):
+        await storage.add_event(
+            owner, day, update_id, kind, {"training_date": day.isoformat(), **payload}
+        )
+
+    async def _dispatch(
+        self,
+        storage,
+        domain,
+        update_id,
+        owner,
+        day,
+        raw,
+        input_type,
+        state,
+        cards,
+        command,
+        origin=None,
+    ):
+        common = {"input_type": origin or input_type}
+        normal = _normal(raw).split("@")[0]
+        if input_type == "failure":
+            await self._event(
+                storage, owner, day, update_id, "processing_failed", {"reason": raw, **common}
+            )
+            return _result(raw)
+        if input_type == "button":
+            return await self._callback(storage, domain, update_id, owner, day, raw, state, cards)
+        if normal == "/start":
+            state.clear()
+            return _result(
+                "Записывайте тренировку голосом или текстом. Например: «Жим у окна, 60 на 12, 70 на 8».\n\nГолос и текст обрабатывает AI-сервис. Без единицы считаю вес в кг. Уточняйте «на руку», «на сторону» или «свой вес».\n\nЧтобы открыть журнал, нажмите «Мои тренажёры».",
+                [[_button("Мои тренажёры", _cb(day, "p", argument=0))]],
+            )
+        if normal == "/cancel":
+            state.pop("draft", None)
+            state.pop("edit", None)
+            return await self._fresh(domain, owner, day, state, "Незавершённый ввод отменён.")
+        if normal in ("/history", "мои тренажёры"):
+            return self._stations(cards, day)
+        draft = state.get("draft") or {}
+        if draft.get("kind") == "confirm_repeat" and normal in (
+            "да",
+            "да, повторить",
+            "подтверждаю",
+            "нет",
+            "отмена",
+        ):
+            if normal in ("нет", "отмена"):
+                state.pop("draft", None)
+                return await self._fresh(domain, owner, day, state, "Повтор отменён.")
+            source = next((c for c in cards if c["id"] == draft["source_id"]), None)
+            if not source:
+                return await self._fresh(
+                    domain, owner, day, state, "Предыдущая запись изменилась. Напишите ввод заново."
+                )
+            data = _cb(day, "y", source) + f":{draft['destination_revision']}:{draft['token']}"
+            return await self._callback(
+                storage, domain, update_id, owner, day, data, state, cards, origin=input_type
+            )
+        if command is None:
+            return _result("Напишите название тренажёра и подходы.")
+        explicit_station = command.get("station")
+        if state.get("edit") and command["action"] in ("append", "edit"):
+            command["action"] = "edit"
+        name = (
+            command.get("station")
+            or draft.get("command", {}).get("station")
+            or state.get("current_station")
+        )
+        candidates = self._candidates(command.get("station"), cards)
+        if len(candidates) > 1:
+            token = secrets.token_hex(4)
+            state["draft"] = {
+                "command": command,
+                "text": raw,
+                "kind": "station",
+                "token": token,
+                "candidates": [c["id"] for c in candidates[:8]],
+            }
+            buttons = [
+                [_button(c["station"], _cb(day, "c", c) + ":" + token)] for c in candidates[:8]
+            ]
+            await self._event(storage, owner, day, update_id, "clarification_requested", common)
+            return _result("Какой тренажёр вы имеете в виду?", buttons)
+        if candidates:
+            name = candidates[0]["station"]
+        if name:
+            name = " ".join(name.split())
+            command["station"] = name
+            state["current_station"] = name
+        prior = draft.get("command", {})
+        merge_ambiguous = False
+        # A bare name can answer a station question. Any history question stays read-only.
+        name_answer = (
+            name
+            and explicit_station
+            and _normal(raw).strip(" .!«»") == _normal(explicit_station)
+            and (draft.get("kind") == "station" or not prior.get("station"))
+        )
+        explicit_read = command["action"] == "show" and not name_answer
+        if prior and draft.get("kind") != "confirm_repeat" and not explicit_read:
+            if (
+                name_answer
+                and command["action"] == "show"
+                and prior["action"] in ("repeat", "append")
+            ):
+                command["action"] = prior["action"]
+            if not command.get("sets") and prior.get("sets"):
+                command["sets"] = deepcopy(prior["sets"])
+                if command["action"] == "show" and not state.get("edit"):
+                    command["action"] = "append"
+            elif command.get("sets") and prior.get("sets"):
+                command["sets"], merge_ambiguous = self._merge_sets(prior["sets"], command["sets"])
+            for key in ("session_note", "next_time"):
+                if command.get(key) is None and prior.get(key) is not None:
+                    command[key] = prior[key]
+        action = command["action"]
+        if action == "show" and name:
+            state.pop("draft", None)
+            state.pop("edit", None)
+            known = next((c for c in cards if _normal(c["station"]) == _normal(name)), None)
+            if known:
+                await self._event(
+                    storage,
+                    owner,
+                    day,
+                    update_id,
+                    "history_requested",
+                    {"station_id": known["station_id"], **common},
+                )
+            return await self._station_view(domain, owner, name, cards, day, state)
+        matching = [c for c in cards if name and _normal(c["station"]) == _normal(name)]
+        today = next((c for c in matching if c["date"] == day.isoformat()), None)
+        previous = next((c for c in matching if c["date"] < day.isoformat()), None)
+        positional = any(item.get("position") is not None for item in command["sets"])
+        if today and positional and action == "append" and not state.get("edit") and not prior:
+            return await self._station_view(
+                domain,
+                owner,
+                name,
+                cards,
+                day,
+                state,
+                "Чтобы изменить сохранённые значения, нажмите «Исправить».",
+            )
+        # A sparse model patch identifies a set but cannot confirm the rest of the session.
+        explicit_copy = re.search(
+            r"как (?:и )?(?:тогда|в прошлый раз|раньше|обычно)|повтор|без изменений|"
+            r"так же|то же|те же|по-прежнему|как в прошлую",
+            _normal(raw),
+        )
+        implicit = (
+            draft.get("kind") != "clarify"
+            and not today
+            and previous
+            and positional
+            and (action in ("append", "edit") or action == "repeat" and not explicit_copy)
+        )
+        question = (
+            (command.get("question") or "Уточните тренажёр, вес и повторы, которые нужно записать.")
+            if action == "clarify"
+            else None
+        )
+        if (
+            action == "append"
+            and not command.get("sets")
+            and (not today or not command.get("session_note") and not command.get("next_time"))
+        ):
+            question = question or "Укажите вес и повторы, например: 60 кг на 12."
+        if action in ("append", "clarify") and not state.get("edit") and not implicit:
+            for position, item in enumerate(command.get("sets", []), 1):
+                if item.get("kg") is None and item.get("load_kind") != "bodyweight":
+                    question = f"Укажите вес в кг для подхода №{position}."
+                    break
+                if item.get("reps") is None:
+                    question = f"Укажите повторы для подхода №{position}."
+                    break
+                if item.get("load_kind") is None:
+                    question = f"Уточните нагрузку для подхода №{position}: кг, на руку, на сторону или свой вес?"
+                    break
+        if merge_ambiguous:
+            question = question or "Укажите номер подхода и недостающее значение."
+        if not name and (command.get("sets") or action != "clarify" or not command.get("question")):
+            question = "Для какого тренажёра записать эти подходы?"
+        if (
+            action == "edit"
+            and not command.get("sets")
+            and command.get("session_note") is None
+            and command.get("next_time") is None
+        ):
+            question = question or "Что исправить в сегодняшней записи?"
+        if (
+            action == "edit"
+            and len(command.get("sets", [])) > 0
+            and any(s.get("position") is None for s in command["sets"])
+        ):
+            matching_today = next(
+                (
+                    c
+                    for c in cards
+                    if name
+                    and _normal(c["station"]) == _normal(name)
+                    and c["date"] == day.isoformat()
+                ),
+                None,
+            )
+            if matching_today and len(matching_today["sets"]) != 1:
+                question = question or "Укажите номер подхода, который нужно исправить."
+        if question:
+            token = secrets.token_hex(4)
+            state["draft"] = {"command": command, "text": raw, "kind": "clarify", "token": token}
+            await self._event(storage, owner, day, update_id, "clarification_requested", common)
+            return _result(question, [[_button("Отменить ввод", _cb(day, "x") + ":" + token)]])
+        # A partial correction of yesterday must never silently materialize all sets.
+        if implicit:
+            shown = state.get("shown")
+            fully_named = explicit_station and _normal(name) in _normal(raw)
+            destination = await domain.get_destination(owner, name, day)
+            if (
+                shown
+                and _normal(shown.get("station", "")) == _normal(name)
+                and not fully_named
+                and (
+                    shown.get("source_id"),
+                    shown.get("source_revision"),
+                    shown.get("destination_revision"),
+                )
+                != (
+                    previous["id"],
+                    previous["revision"],
+                    destination["revision"] if destination else 0,
+                )
+            ):
+                return await self._station_view(
+                    domain,
+                    owner,
+                    name,
+                    cards,
+                    day,
+                    state,
+                    "Запись изменилась с момента просмотра. Проверьте свежую карточку и повторите ввод.",
+                )
+            command["action"] = "repeat"
+            token = secrets.token_hex(4)
+            destination_revision = destination["revision"] if destination else 0
+            state["draft"] = {
+                "kind": "confirm_repeat",
+                "command": command,
+                "text": raw,
+                "source_id": previous["id"],
+                "source_revision": previous["revision"],
+                "destination_revision": destination_revision,
+                "token": token,
+            }
+            await self._event(storage, owner, day, update_id, "clarification_requested", common)
+            return _result(
+                "Остальные подходы выполнены как в прошлый раз? Подтвердите повтор, и я внесу указанное изменение.",
+                [
+                    [
+                        _button(
+                            "Да, повторить с изменением",
+                            _cb(day, "y", previous) + f":{destination_revision}:{token}",
+                        )
+                    ],
+                    [_button("Отменить", _cb(day, "x") + ":" + token)],
+                ],
+            )
+        if action == "repeat" and today:
+            return await self._station_view(
+                domain,
+                owner,
+                name,
+                cards,
+                day,
+                state,
+                "На сегодня уже есть запись. Можно добавить подходы или исправить её.",
+            )
+        if action == "edit" and not today:
+            return _result("Сегодня ещё нет записи для исправления. Напишите сегодняшние подходы.")
+        if action == "edit" and not state.get("edit"):
+            return await self._station_view(
+                domain,
+                owner,
+                name,
+                cards,
+                day,
+                state,
+                "Чтобы изменить сохранённые значения, нажмите «Исправить».",
+            )
+        edit = state.get("edit")
+        if edit and (
+            not today or today["id"] != edit["id"] or today["revision"] != edit["revision"]
+        ):
+            state.pop("edit", None)
+            return await self._station_view(
+                domain,
+                owner,
+                name,
+                cards,
+                day,
+                state,
+                "Запись уже изменилась. Откройте исправление ещё раз.",
+            )
+        destination = await domain.get_destination(owner, name, day)
+        kwargs = {
+            "training_date": day,
+            "expected_revision": destination["revision"] if destination else 0,
+        }
+        if action == "repeat":
+            if not previous:
+                return _result(
+                    "Для этого тренажёра пока нет предыдущей записи. Напишите вес и повторы."
+                )
+            shown = state.get("shown")
+            fully_named = explicit_station and _normal(name) in _normal(raw)
+            if shown and _normal(shown.get("station", "")) == _normal(name) and not fully_named:
+                if (
+                    shown.get("source_id"),
+                    shown.get("source_revision"),
+                    shown.get("destination_revision"),
+                ) != (
+                    previous["id"],
+                    previous["revision"],
+                    destination["revision"] if destination else 0,
+                ):
+                    return await self._station_view(
+                        domain,
+                        owner,
+                        name,
+                        cards,
+                        day,
+                        state,
+                        "Запись изменилась с момента просмотра. Проверьте свежую карточку и повторите ввод.",
+                    )
+            kwargs.update(source_id=previous["id"], source_revision=previous["revision"])
+        prepared = self._prepare(
+            command, today if action == "edit" else previous if action == "repeat" else None
+        )
+        card = await domain.apply(owner, prepared, **kwargs)
+        await self._event(
+            storage,
+            owner,
+            day,
+            update_id,
+            "entry_corrected" if action == "edit" else "entry_saved",
+            {
+                "station_id": card["station_id"],
+                "entry_id": card["id"],
+                "revision": card["revision"],
+                "set_count": len(card["sets"])
+                if action == "repeat"
+                else len(command.get("sets", [])),
+                "copied": action == "repeat",
+                **common,
+            },
+        )
+        state.pop("draft", None)
+        state.pop("edit", None)
+        live = await domain.dialog_cards(owner, day)
+        return await self._station_view(
+            domain,
+            owner,
+            name,
+            live,
+            day,
+            state,
+            "Исправлено." if action == "edit" else "Записано.",
+        )
+
+    def _incomplete(self, item, action):
+        if action == "edit":
+            return False
+        return (
+            item.get("reps") is None
+            or item.get("load_kind") is None
+            or (item.get("load_kind") != "bodyweight" and item.get("kg") is None)
+        )
+
+    def _prepare(self, command, target):
+        """Strict model nulls mean unspecified fields, never erase stored values."""
+        prepared = {key: deepcopy(value) for key, value in command.items() if value is not None}
+        patches = []
+        for item in prepared.get("sets", []):
+            patch = {key: value for key, value in item.items() if value is not None}
+            if patch.get("position") == -1 and target:
+                patch["position"] = len(target["sets"])
+            if prepared["action"] in ("edit", "repeat") and patch.get("position") is None:
+                if target and len(target["sets"]) == 1:
+                    patch["position"] = 1
+            patches.append(patch)
+        prepared["sets"] = patches
+        return prepared
+
+    def _merge_sets(self, previous, incoming):
+        def merge(old, new):
+            return {
+                key: new.get(key) if new.get(key) is not None else old.get(key)
+                for key in set(old) | set(new)
+            }
+
+        if len(incoming) == 1 and len(previous) != 1:
+            explicit = incoming[0].get("position")
+            incomplete = [i for i, item in enumerate(previous) if self._incomplete(item, "append")]
+            if explicit == -1:
+                index = len(previous) - 1
+            elif (
+                isinstance(explicit, int)
+                and not isinstance(explicit, bool)
+                and 1 <= explicit <= len(previous)
+            ):
+                index = explicit - 1
+            elif explicit is None and len(incomplete) == 1:
+                index = incomplete[0]
+            else:
+                return deepcopy(previous), True
+            result = deepcopy(previous)
+            result[index] = merge(result[index], incoming[0])
+            result[index]["position"] = previous[index].get("position")
+            return result, False
+        if len(previous) == len(incoming):
+            return [merge(old, new) for old, new in zip(previous, incoming)], False
+        return deepcopy(previous), True
+
+    def _candidates(self, name, cards):
+        if not name:
+            return []
+        unique = {_normal(c["station"]): c for c in reversed(cards)}
+        normalized = _normal(name)
+        if normalized in unique:
+            return [unique[normalized]]
+        words = [
+            w
+            for w in normalized.split()
+            if w not in ("тот", "этот", "же", "самый", "тренажёр", "тренажер")
+        ]
+        if not words:
+            return []
+        # A specific new exercise name is a new station, never an implicit alias.
+        if len(words) > 1 and not any(
+            w in normalized.split() for w in ("тот", "этот", "же", "самый")
+        ):
+            return []
+        return [c for key, c in unique.items() if all(w in key.split() for w in words)]
+
+    def _stations(self, cards, day, offset=0):
+        names = {}
+        for card in cards:
+            names.setdefault(_normal(card["station"]), card)
+        stations = list(names.values())
+        offset = max(0, min(offset, max(0, len(stations) - 1)))
+        rows = [[_button(c["station"], _cb(day, "v", c))] for c in stations[offset : offset + 8]]
+        nav = []
+        if offset:
+            nav.append(_button("← Назад", _cb(day, "p", argument=max(0, offset - 8))))
+        if offset + 8 < len(stations):
+            nav.append(_button("Далее →", _cb(day, "p", argument=offset + 8)))
+        if nav:
+            rows.append(nav)
+        return _result(
+            "Мои тренажёры" if stations else "Пока нет записей. Напишите тренажёр, вес и повторы.",
+            rows,
+        )
+
+    async def _station_view(self, domain, owner, name, cards, day, state, prefix=None):
+        history = [c for c in cards if _normal(c["station"]) == _normal(name)]
+        today = next((c for c in history if c["date"] == day.isoformat()), None)
+        previous = next((c for c in history if c["date"] < day.isoformat()), None)
+        destination = await domain.get_destination(owner, name, day)
+        state["shown"] = {
+            "station": name,
+            "source_id": previous["id"] if previous else None,
+            "source_revision": previous["revision"] if previous else None,
+            "destination_revision": destination["revision"] if destination else 0,
+        }
+        parts = [prefix] if prefix else []
+        parts.append(
+            _format_card(today, f"Сегодня · {day.isoformat()}")
+            if today
+            else f"{name}\nСегодня · {day.isoformat()}\nЗаписи пока нет."
+        )
+        if previous:
+            parts.append(_format_card(previous, f"В прошлый раз · {previous['date']}"))
+        rows = []
+        if today:
+            rows.append([_button("Исправить", _cb(day, "e", today))])
+            if await domain.undo_available(owner, today["id"], today["revision"]):
+                rows.append([_button("Отменить последнее изменение", _cb(day, "u", today))])
+        elif previous:
+            expected = destination["revision"] if destination else 0
+            rows.append([_button("Повторить как тогда", _cb(day, "r", previous) + f":{expected}")])
+        if history:
+            rows.append([_button("Ещё история", _cb(day, "h", today or previous or history[0]))])
+        rows.append([_button("Мои тренажёры", _cb(day, "p", argument=0))])
+        return _result("\n\n".join(parts), rows)
+
+    async def _fresh(self, domain, owner, day, state, prefix=None):
+        cards = await domain.dialog_cards(owner, day)
+        if state.get("current_station"):
+            return await self._station_view(
+                domain, owner, state["current_station"], cards, day, state, prefix
+            )
+        result = self._stations(cards, day)
+        if prefix:
+            result["text"] = prefix + "\n\n" + result["text"]
+        return result
+
+    async def _callback(
+        self, storage, domain, update_id, owner, day, raw, state, cards, origin="button"
+    ):
+        try:
+            parts = raw.split(":")
+            if parts[0] != "g":
+                raise ValueError("Unknown callback")
+            op = parts[2]
+            if op not in ("p", "v", "d", "h") and parts[1] != f"{day:%Y%m%d}":
+                if len(parts) >= 5 and parts[3].isdigit():
+                    old = await domain.get_entry(owner, int(parts[3]), include_deleted=True)
+                    if old:
+                        state = {**state, "current_station": old["station"]}
+                return await self._fresh(
+                    domain, owner, day, state, "Эта кнопка устарела. Показываю актуальные данные."
+                )
+            if op == "p":
+                return self._stations(cards, day, int(parts[3]))
+            if op == "x":
+                token = parts[3]
+                if token not in (
+                    (state.get("draft") or {}).get("token"),
+                    (state.get("edit") or {}).get("token"),
+                ):
+                    return await self._fresh(
+                        domain,
+                        owner,
+                        day,
+                        state,
+                        "Этот ввод уже завершён. Показываю актуальные данные.",
+                    )
+                state.pop("draft", None)
+                state.pop("edit", None)
+                return await self._fresh(domain, owner, day, state, "Ввод отменён.")
+            card_id, revision = int(parts[3]), int(parts[4])
+        except (ValueError, IndexError):
+            return await self._fresh(
+                domain, owner, day, state, "Кнопка недоступна. Откройте запись заново."
+            )
+        card = next((c for c in cards if c["id"] == card_id), None) or await domain.get_entry(
+            owner, card_id
+        )
+        if not card:
+            return await self._fresh(
+                domain, owner, day, state, "Запись недоступна. Показываю актуальные данные."
+            )
+        if card["revision"] != revision and op not in ("v", "d", "h"):
+            return await self._station_view(
+                domain,
+                owner,
+                card["station"],
+                cards,
+                day,
+                deepcopy(state),
+                "Запись изменилась. Показываю актуальные данные.",
+            )
+        if op in ("v", "d", "h"):
+            state["current_station"] = card["station"]
+            state.pop("draft", None)
+            state.pop("edit", None)
+            await self._event(
+                storage,
+                owner,
+                day,
+                update_id,
+                "history_requested",
+                {
+                    "station": card["station"],
+                    "station_id": card["station_id"],
+                    "input_type": origin,
+                },
+            )
+            if op == "d":
+                return _result(
+                    _format_card(card, card["date"]),
+                    [[_button("Сегодня и прошлый раз", _cb(day, "v", card))]],
+                )
+            if op == "h":
+                history = [c for c in cards if c["station_id"] == card["station_id"]][:5]
+                rows = [[_button(c["date"], _cb(day, "d", c))] for c in history]
+                rows.append([_button("Сегодня и прошлый раз", _cb(day, "v", card))])
+                return _result("История · " + card["station"], rows)
+            return await self._station_view(domain, owner, card["station"], cards, day, state)
+        if op == "c":
+            draft = state.get("draft") or {}
+            if (
+                draft.get("kind") != "station"
+                or len(parts) < 6
+                or parts[5] != draft.get("token")
+                or card_id not in draft.get("candidates", [])
+            ):
+                return await self._fresh(
+                    domain, owner, day, state, "Выбор устарел. Показываю актуальные данные."
+                )
+            command = deepcopy(draft.get("command") or {})
+            command["station"] = card["station"]
+            state.pop("draft", None)
+            return await self._dispatch(
+                storage,
+                domain,
+                update_id,
+                owner,
+                day,
+                draft.get("text", raw),
+                "text",
+                state,
+                cards,
+                command,
+                origin="button",
+            )
+        if op == "e":
+            if card["date"] != day.isoformat():
+                return await self._station_view(
+                    domain,
+                    owner,
+                    card["station"],
+                    cards,
+                    day,
+                    state,
+                    "Исправлять можно сегодняшнюю запись.",
+                )
+            state["current_station"] = card["station"]
+            token = secrets.token_hex(4)
+            state.pop("draft", None)
+            state["edit"] = {"id": card_id, "revision": revision, "token": token}
+            prompt = (
+                "Что исправить? Например: «В последнем подходе 9 повторов» или «Во втором 65 кг»."
+            )
+            return _result(prompt, [[_button("Отменить ввод", _cb(day, "x") + ":" + token)]])
+        if op == "u":
+            if card["date"] != day.isoformat() or not await domain.undo_available(
+                owner, card_id, revision
+            ):
+                return await self._station_view(
+                    domain,
+                    owner,
+                    card["station"],
+                    cards,
+                    day,
+                    state,
+                    "Это изменение уже нельзя отменить этой кнопкой.",
+                )
+            state["current_station"] = card["station"]
+            restored = await domain.undo(
+                owner, station=card["station"], training_date=day, expected_revision=revision
+            )
+            await self._event(
+                storage,
+                owner,
+                day,
+                update_id,
+                "entry_undone",
+                {
+                    "station_id": card["station_id"],
+                    "entry_id": card_id,
+                    "revision": restored["revision"],
+                    "input_type": origin,
+                },
+            )
+            state.pop("draft", None)
+            state.pop("edit", None)
+            return await self._fresh(domain, owner, day, state, "Последнее изменение отменено.")
+        if op in ("r", "y"):
+            if any(
+                c["station_id"] == card["station_id"] and c["date"] == day.isoformat()
+                for c in cards
+            ):
+                return await self._station_view(
+                    domain, owner, card["station"], cards, day, state, "На сегодня уже есть запись."
+                )
+            previous = next(
+                (
+                    c
+                    for c in cards
+                    if c["station_id"] == card["station_id"] and c["date"] < day.isoformat()
+                ),
+                None,
+            )
+            if not previous or previous["id"] != card_id:
+                return await self._station_view(
+                    domain,
+                    owner,
+                    card["station"],
+                    cards,
+                    day,
+                    state,
+                    "Предыдущая запись изменилась. Используйте свежую кнопку повтора.",
+                )
+            command = {
+                "action": "repeat",
+                "station": card["station"],
+                "sets": [],
+                "session_note": None,
+                "next_time": None,
+            }
+            destination = await domain.get_destination(owner, card["station"], day)
+            try:
+                destination_revision = int(parts[5])
+            except (ValueError, IndexError):
+                destination_revision = -1
+            if destination_revision != (destination["revision"] if destination else 0):
+                return await self._station_view(
+                    domain,
+                    owner,
+                    card["station"],
+                    cards,
+                    day,
+                    state,
+                    "Запись уже менялась. Используйте свежую кнопку повтора.",
+                )
+            if op == "y":
+                draft = state.get("draft") or {}
+                if (
+                    draft.get("kind") != "confirm_repeat"
+                    or draft.get("source_id") != card_id
+                    or draft.get("source_revision") != revision
+                    or draft.get("destination_revision") != destination_revision
+                    or len(parts) < 7
+                    or parts[6] != draft.get("token")
+                ):
+                    return await self._station_view(
+                        domain,
+                        owner,
+                        card["station"],
+                        cards,
+                        day,
+                        state,
+                        "Подтверждение устарело. Напишите изменение заново.",
+                    )
+                command = deepcopy(draft["command"])
+            state["current_station"] = card["station"]
+            saved = await domain.apply(
+                owner,
+                self._prepare(command, card),
+                training_date=day,
+                expected_revision=destination_revision,
+                source_id=card_id,
+                source_revision=revision,
+            )
+            await self._event(
+                storage,
+                owner,
+                day,
+                update_id,
+                "entry_saved",
+                {
+                    "station_id": saved["station_id"],
+                    "entry_id": saved["id"],
+                    "revision": saved["revision"],
+                    "set_count": len(saved["sets"]),
+                    "copied": True,
+                    "input_type": origin,
+                },
+            )
+            state.pop("draft", None)
+            state.pop("edit", None)
+            return await self._fresh(
+                domain, owner, day, state, "Записано. Скопированы только рабочие значения подходов."
+            )
+        return await self._fresh(domain, owner, day, state, "Кнопка недоступна.")
+
+    async def _persist_error(self, update_id, owner, day, message, input_type):
+        async with self.store() as session:
+            async with session.begin():
+                storage = Storage(session)
+                await storage.lock_owner(owner)
+                saved = await storage.get_processed(update_id, owner)
+                if saved is not None:
+                    return saved
+                response = _result(message)
+                await self._event(
+                    storage,
+                    owner,
+                    day,
+                    update_id,
+                    "processing_failed",
+                    {"reason": message, "input_type": input_type},
+                )
+                await storage.record_processed(update_id, owner, response)
+                return response

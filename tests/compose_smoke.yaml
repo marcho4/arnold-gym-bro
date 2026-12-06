@@ -1,0 +1,44 @@
+# Test-only HTTP boundaries. Production service commands/dependencies stay intact.
+services:
+  db:
+    environment:
+      POSTGRES_DB: smoke
+      POSTGRES_USER: smoke
+      POSTGRES_PASSWORD: smoke-local-only
+  migrate:
+    image: gym-compose-smoke:local
+    environment:
+      POSTGRES_DB: smoke
+      POSTGRES_USER: smoke
+      POSTGRES_PASSWORD: smoke-local-only
+  bot:
+    image: gym-compose-smoke:local
+    command: ["python", "tests/compose_smoke.py", "bot"]
+    environment:
+      POSTGRES_DB: smoke
+      POSTGRES_USER: smoke
+      POSTGRES_PASSWORD: smoke-local-only
+      TELEGRAM_BOT_TOKEN: "123456:local-smoke-transport"
+      APP_TIMEZONE: Europe/Moscow
+      LLM_BASE_URL: http://smoke-wire:8080/v1
+      LLM_API_KEY: local-smoke-only
+      STT_BASE_URL: http://smoke-wire:8080/v1
+      STT_API_KEY: local-smoke-only
+    depends_on:
+      smoke-wire:
+        condition: service_healthy
+  smoke-wire:
+    image: gym-compose-smoke:local
+    command: ["python", "tests/compose_smoke.py", "serve"]
+    environment:
+      POSTGRES_DB: smoke
+      POSTGRES_USER: smoke
+      POSTGRES_PASSWORD: smoke-local-only
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=2)"]
+      interval: 1s
+      timeout: 3s
+      retries: 30

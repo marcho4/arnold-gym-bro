@@ -1,0 +1,70 @@
+x-app: &app
+  image: ai-gym-journal:local
+  build: .
+
+x-db-env: &db-env
+  POSTGRES_DB: ${POSTGRES_DB:-gym}
+  POSTGRES_USER: ${POSTGRES_USER:-gym}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+
+x-health: &health
+  test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+  interval: 2s
+  timeout: 3s
+  retries: 30
+
+services:
+  db:
+    image: postgres:16
+    environment: *db-env
+    volumes:
+      - gym-data:/var/lib/postgresql/data
+    healthcheck: *health
+    restart: unless-stopped
+  migrate:
+    <<: *app
+    environment: *db-env
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+  bot:
+    <<: *app
+    environment:
+      <<: *db-env
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Moscow}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://openrouter.ai/api/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-openai/gpt-4.1-mini}
+      STT_BASE_URL: ${STT_BASE_URL:-}
+      STT_API_KEY: ${STT_API_KEY:-}
+      STT_MODEL: ${STT_MODEL:-openai/whisper-large-v3}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+  test-db:
+    image: postgres:16
+    profiles: [test]
+    environment:
+      POSTGRES_DB: gym_test
+      POSTGRES_USER: test
+      POSTGRES_PASSWORD: test
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck: *health
+  tests:
+    <<: *app
+    profiles: [test]
+    environment:
+      POSTGRES_HOST: test-db
+      POSTGRES_DB: gym_test
+      POSTGRES_USER: test
+      POSTGRES_PASSWORD: test
+    command: ["sh", "-ec", "alembic upgrade head && python -m pytest -q -p no:cacheprovider"]
+    depends_on:
+      test-db:
+        condition: service_healthy
+volumes:
+  gym-data:
