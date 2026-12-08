@@ -15,7 +15,7 @@ for name in ("config.json", "v3_e2e_ctc_vocab.txt", "v3_e2e_ctc.int8.onnx", "LIC
 PY
 RUN echo '2e3fcb7a7b66030336fd10c2fcfb033bd1dc7e1bf238fe5cfd83b1d0cfc9d28e  v3_e2e_ctc.int8.onnx' | sha256sum -c -
 WORKDIR /app
-COPY server.py .
+COPY --chown=65534:65534 server.py .
 ENV MALLOC_ARENA_MAX=2
 USER 65534:65534
 CMD ["python", "server.py"]

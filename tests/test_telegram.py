@@ -2,12 +2,31 @@
 
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import text
 
 from gym.ai import MAX_VOICE_BYTES
+from gym.bot import send_result
 from wire import COPY, EDIT, FIRST, command, item
+
+
+@pytest.mark.parametrize("ending", ["\n", "\n\n", " \n"])
+async def test_long_reply_with_trailing_note_whitespace_keeps_buttons(ending):
+    message = SimpleNamespace(answer=AsyncMock())
+    await send_result(
+        message,
+        {
+            "text": "а" * 2000 + ending,
+            "buttons": [[{"text": "Исправить", "data": "edit"}]],
+        },
+    )
+    replies = message.answer.call_args_list
+    assert all(call.args[0].strip() for call in replies)
+    assert "".join(call.args[0] for call in replies) == "а" * 2000
+    assert replies[-1].kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "edit"
 
 
 async def test_two_days_voice_repeat_edit_undo_and_metrics(chat):

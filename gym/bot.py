@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from .ai import AI, AIError, MAX_VOICE_BYTES, MAX_VOICE_SECONDS, VoiceError
 from .config import Settings, database_url
 from .dialog import DialogService
+from .trainer import FitnessAI, TrainerService
 
 log = logging.getLogger(__name__)
 
@@ -42,7 +43,9 @@ async def send_result(message: Message, result: dict):
         [InlineKeyboardButton(text=item["text"], callback_data=item["data"]) for item in row]
         for row in result["buttons"]
     ]
-    text = result["text"]
+    # A note may end in newlines. Without trimming, the split can leave an
+    # empty final message, which Telegram rejects before attaching the buttons.
+    text = result["text"].rstrip()
     # Leave room for non-BMP characters, and keep set rows together when possible.
     while len(text) > 2000:
         split = text.rfind("\n", 0, 2000)
@@ -142,7 +145,8 @@ async def main():
     try:
         async with httpx.AsyncClient() as client, Bot(settings.telegram_token) as bot:
             ai = AI(client, settings)
-            dialog = DialogService(async_sessionmaker(engine, expire_on_commit=False), ai.parse)
+            journal = DialogService(async_sessionmaker(engine, expire_on_commit=False), ai.parse)
+            dialog = TrainerService(journal, FitnessAI(client, settings))
             dp = dispatcher(dialog, ai, settings.timezone)
             await dp.start_polling(
                 bot,

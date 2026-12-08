@@ -2,7 +2,7 @@
 
 import asyncio
 from copy import deepcopy
-from datetime import date
+from datetime import date, timedelta
 import itertools
 import secrets
 
@@ -260,3 +260,66 @@ async def test_source_and_destination_shown_revisions_guard_plain_text_repeat(ch
     assert len(chat.calls) == count and len(await chat.cards()) == 1
     await chat.send("всё как тогда", day=D2)
     assert len(await chat.cards()) == 2
+
+
+async def test_bodyweight_clarification_discards_draft_kilograms(chat):
+    question = await chat.send(
+        "Подтягивания 20 кг", command(station="Подтягивания", sets=[full(20, None)])
+    )
+    assert "повторы" in question["text"]
+    saved = await chat.send(
+        "Нет, своим весом восемь повторов",
+        command(station=None, sets=[dict(full(None, 8), load_kind="bodyweight")]),
+    )
+    assert "свой вес × 8" in saved["text"]
+    (card,) = await chat.cards()
+    assert card["sets"][0]["kg"] is None
+    assert card["sets"][0]["load_kind"] == "bodyweight"
+
+
+@pytest.mark.parametrize("count", [1, 2])
+async def test_numbered_clarifications_address_unsaved_sets_in_original_order(chat, count):
+    await chat.send(
+        "Жим у окна, 60 кг" if count == 1 else "Жим у окна, 60 кг и 70 кг",
+        command(sets=[full(60 + 10 * i, None) for i in range(count)]),
+    )
+    saved = await chat.send(
+        "Во втором восемь, в первом десять" if count == 2 else "В первом десять",
+        command(
+            station=None,
+            sets=[dict(patch(10 if i == 1 else 8), position=i) for i in reversed(range(1, count + 1))],
+        ),
+    )
+    assert "Записано" in saved["text"]
+    (card,) = await chat.cards()
+    assert [(s["kg"], s["reps"]) for s in card["sets"]] == [(60, 10), (70, 8)][:count]
+    assert [s["position"] for s in card["sets"]] == list(range(1, count + 1))
+
+
+async def test_history_paginates_beyond_six_dates_and_survives_restart(chat):
+    dates = [D1 - timedelta(days=i) for i in range(9)]
+    for training_day in reversed(dates):
+        saved = await chat.send(
+            f"Жим у окна {training_day}",
+            command(sets=[full()], training_date=training_day.isoformat()),
+        )
+    first = await chat.click(button(saved, "Ещё история"))
+    labels = {d.isoformat() for d in dates}
+    first_dates = [b["text"] for row in first["buttons"] for b in row if b["text"] in labels]
+    assert first_dates == [d.isoformat() for d in dates[:5]]
+    chat.service = DialogService(chat.sessions, chat.parse)
+    second = await chat.click(button(first, "Раньше →"))
+    second_dates = [b["text"] for row in second["buttons"] for b in row if b["text"] in labels]
+    assert second_dates == [d.isoformat() for d in dates[5:]]
+    oldest = await chat.click(button(second, dates[-1].isoformat()))
+    assert dates[-1].isoformat() in oldest["text"] and "60 кг × 12" in oldest["text"]
+    newer = await chat.click(button(second, "← Новее"))
+    assert newer["buttons"] == first["buttons"]
+    await chat.click(button(oldest, "Исправить"))
+    changed = await chat.send("В последнем восемь", command("edit", station=None, sets=[patch(8)]))
+    cards = await chat.cards()
+    assert len(cards) == 9
+    assert [card["sets"][0]["reps"] for card in cards] == [12] * 8 + [8]
+    assert dates[-1].isoformat() in changed["text"]
+    await chat.click(button(changed, "Отменить последнее изменение"))
+    assert all(card["sets"][0]["reps"] == 12 for card in await chat.cards())
