@@ -314,7 +314,7 @@ class DialogService:
         if normal == "/start":
             state.clear()
             return _result(
-                "Записывайте тренировку голосом или текстом. Можно назвать несколько упражнений и дату в одном сообщении. Например: «Вчера жим у окна 60 на 12 и тяга сидя 45 на 10».\n\nГолос и текст обрабатывает AI-сервис. Без единицы считаю вес в кг. Уточняйте «на руку», «на сторону» или «свой вес».\n\nЧтобы открыть журнал, нажмите «Мои тренажёры».",
+                "Я Арнольд — ваш дневник тренировок и фитнес-помощник.\n\nРасскажите голосом или текстом, что сделали: «Вчера жим у окна 60 на 12 и тяга сидя 45 на 10». Автоматически запишу упражнения, подходы и дату в журнал.\n\nСпрашивайте о прогрессе, тренировках и питании: «Как растёт мой жим?», «Составь план на три дня в неделю», «Как добрать белок?».\n\nГолос и текст обрабатывает AI-сервис. Без единицы считаю вес в кг. Уточняйте «на руку», «на сторону» или «свой вес».\n\nЧтобы открыть журнал, нажмите «Мои тренажёры».",
                 [[_button("Мои тренажёры", _cb(day, "p", argument=0))]],
             )
         if normal == "/cancel":
@@ -477,7 +477,9 @@ class DialogService:
                 if command["action"] == "show" and not state.get("edit"):
                     command["action"] = "append"
             elif command.get("sets") and prior.get("sets"):
-                command["sets"], merge_ambiguous = self._merge_sets(prior["sets"], command["sets"])
+                command["sets"], merge_ambiguous = self._merge_sets(
+                    prior["sets"], command["sets"], command["action"]
+                )
             for key in ("session_note", "next_time"):
                 if command.get(key) is None and prior.get(key) is not None:
                     command[key] = prior[key]
@@ -736,12 +738,31 @@ class DialogService:
         prepared["sets"] = patches
         return prepared
 
-    def _merge_sets(self, previous, incoming):
+    def _merge_sets(self, previous, incoming, action="append"):
         def merge(old, new):
-            return {
+            result = {
                 key: new.get(key) if new.get(key) is not None else old.get(key)
                 for key in set(old) | set(new)
             }
+            if new.get("load_kind") == "bodyweight":
+                result["kg"] = None
+            return result
+
+        # In an append draft, explicit positions address its unsaved sets. They
+        # must not turn into stored-set patch positions or reorder the draft.
+        if action == "append" and any(item.get("position") is not None for item in incoming):
+            result = deepcopy(previous)
+            seen = set()
+            for item in incoming:
+                position = item.get("position")
+                if position == -1:
+                    position = len(previous)
+                if type(position) is not int or not 1 <= position <= len(previous) or position in seen:
+                    return deepcopy(previous), True
+                seen.add(position)
+                result[position - 1] = merge(result[position - 1], item)
+                result[position - 1]["position"] = previous[position - 1].get("position")
+            return result, False
 
         if len(incoming) == 1 and len(previous) != 1:
             explicit = incoming[0].get("position")
@@ -887,6 +908,7 @@ class DialogService:
                 state.pop("edit", None)
                 return await self._fresh(domain, owner, day, state, "Ввод отменён.")
             card_id, revision = int(parts[3]), int(parts[4])
+            history_offset = max(0, int(parts[5])) if op == "h" and len(parts) > 5 else 0
         except (ValueError, IndexError):
             return await self._fresh(
                 domain, owner, day, state, "Кнопка недоступна. Откройте запись заново."
@@ -925,13 +947,21 @@ class DialogService:
                 },
             )
             if op == "d":
-                return _result(
-                    _format_card(card, card["date"]),
-                    [[_button("Сегодня и прошлый раз", _cb(day, "v", card))]],
-                )
+                rows = [[_button("Исправить", _cb(day, "e", card))]]
+                if await domain.undo_available(owner, card["id"], card["revision"]):
+                    rows.append([_button("Отменить последнее изменение", _cb(day, "u", card))])
+                rows.append([_button("Сегодня и прошлый раз", _cb(day, "v", card))])
+                return _result(_format_card(card, card["date"]), rows)
             if op == "h":
-                history = [c for c in cards if c["station_id"] == card["station_id"]][:5]
-                rows = [[_button(c["date"], _cb(day, "d", c))] for c in history]
+                history = await domain.history(owner, card["station"], limit=6, offset=history_offset)
+                rows = [[_button(c["date"], _cb(day, "d", c))] for c in history[:5]]
+                nav = []
+                if history_offset:
+                    nav.append(_button("← Новее", _cb(day, "h", card) + f":{max(0, history_offset - 5)}"))
+                if len(history) > 5:
+                    nav.append(_button("Раньше →", _cb(day, "h", card) + f":{history_offset + 5}"))
+                if nav:
+                    rows.append(nav)
                 rows.append([_button("Сегодня и прошлый раз", _cb(day, "v", card))])
                 return _result("История · " + card["station"], rows)
             return await self._station_view(domain, owner, card["station"], cards, day, state)

@@ -190,7 +190,7 @@ class DomainService:
         )
 
     async def history(
-        self, user_id: int, station: str | None = None, limit: int = 20
+        self, user_id: int, station: str | None = None, limit: int = 20, offset: int = 0
     ) -> list[dict[str, Any]]:
         query = (
             select(Entry, Station)
@@ -203,7 +203,7 @@ class DomainService:
             await self.session.execute(
                 query.order_by(Entry.training_date.desc(), Entry.id.desc()).limit(
                     max(1, min(limit, 1000))
-                )
+                ).offset(max(0, offset))
             )
         ).all()
         return [self._card(*row) for row in rows]

@@ -9,8 +9,11 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
 
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -18,6 +21,9 @@ from gym.config import database_url
 
 
 OWNER = 987654321
+MIGRATION_CONFIG = Config(str(PROJECT_ROOT / "alembic.ini"))
+MIGRATION_CONFIG.set_main_option("script_location", str(PROJECT_ROOT / "alembic"))
+MIGRATION_HEAD = ScriptDirectory.from_config(MIGRATION_CONFIG).get_current_head()
 
 
 def command(kg=None, reps=None):
@@ -66,7 +72,7 @@ async def serve():
                 version = (
                     await connection.execute(text("SELECT version_num FROM alembic_version"))
                 ).scalar_one()
-            assert version == "0001_journal", "bot started before migration completed"
+            assert version == MIGRATION_HEAD, "bot started before migration completed"
             startup_versions.append(version)
             result = {
                 "id": 123456,
@@ -94,6 +100,14 @@ async def serve():
     async def completion(request):
         body = await request.json()
         assert body["response_format"]["json_schema"]["strict"] is True
+        if body["response_format"]["json_schema"]["name"] == "fitness_intent_v1":
+            return web.json_response(
+                {
+                    "choices": [
+                        {"finish_reason": "stop", "message": {"content": '{"intent":"journal"}'}}
+                    ]
+                }
+            )
         phrase = json.loads(body["messages"][1]["content"])["text"]
         answer = {
             "Жим сидя 60 на 10": command(60, 10),
@@ -201,7 +215,7 @@ async def snapshot(expected_sets, draft_kg):
         async with engine.connect() as connection:
             assert (
                 await connection.execute(text("SELECT version_num FROM alembic_version"))
-            ).scalar_one() == "0001_journal"
+            ).scalar_one() == MIGRATION_HEAD
             assert (await connection.execute(text("SELECT count(*) FROM users"))).scalar_one() == 1
             row = (
                 (
@@ -237,7 +251,7 @@ def check(phase):
         lambda value: len(value["startup_versions"]) >= expected_starts,
         "bot polling after successful migration",
     )
-    assert set(state["startup_versions"]) == {"0001_journal"}
+    assert set(state["startup_versions"]) == {MIGRATION_HEAD}
     if phase == "initial":
         send(1001, "Жим сидя 60 на 10", "60 кг × 10")
         send(1002, "70 кг", "повтор")

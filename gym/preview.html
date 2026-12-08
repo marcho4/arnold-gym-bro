@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#171a16">
+  <title>Арнольд — тренер и журнал тренировок</title>
+  <style>
+    :root{color-scheme:light;--ink:#20251e;--muted:#73796c;--paper:#f4f4ed;--white:#fff;--line:#dedfd4;--lime:#d8f46d;--dark:#1d241c;--soft:#eceee4;--radius:22px;font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-synthesis:none}
+    *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink)}button,textarea{font:inherit}button{cursor:pointer}button:disabled,textarea:disabled{cursor:wait}button:focus-visible,textarea:focus-visible,a:focus-visible{outline:3px solid #799a31;outline-offset:3px}button{color:inherit}svg{display:block;flex-shrink:0}button svg{pointer-events:none}.shell{max-width:1280px;margin:auto;padding:0 40px}.header{height:94px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);gap:20px}.brand{display:flex;align-items:center;gap:12px}.brand-mark{background:var(--dark);color:var(--lime);width:39px;height:39px;display:grid;place-items:center;border-radius:12px;transform:rotate(-5deg)}.brand-name{font-weight:850;font-size:23px;letter-spacing:-.9px}.brand-sub{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:3px 0 0}.header-right{display:flex;align-items:center;gap:20px}.demo{display:flex;align-items:center;gap:7px;background:#e9eddf;border:1px solid #dce3cd;padding:8px 11px;border-radius:30px;font-size:11px;white-space:nowrap}.dot{width:6px;height:6px;border-radius:50%;background:#73943f}.reset{background:none;border:0;padding:8px 0;color:var(--muted);display:flex;align-items:center;gap:6px;font-size:12px}.reset:hover{color:var(--ink)}.intro{padding:42px 0 30px;display:flex;justify-content:space-between;align-items:end;gap:20px}.eyebrow{font-size:10px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin:0 0 12px}.intro h1{font-size:clamp(28px,3.8vw,46px);font-weight:760;letter-spacing:-1.8px;line-height:1.13;margin:0}.intro h1 span{color:#7b856a}.intro .scope{font-size:11px;font-weight:650;color:#687b4c;letter-spacing:.02em;margin-top:17px}.intro p{font-size:13px;color:var(--muted);line-height:1.6;margin:13px 0 0}.date{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);white-space:nowrap;padding-bottom:5px}.workspace{display:grid;grid-template-columns: minmax(0,.82fr) minmax(0,1.18fr);gap:26px;align-items:start;padding-bottom:24px}.journal{min-width:0}.section-title{display:flex;align-items:center;justify-content:space-between;margin:3px 0 17px}.section-title h2{font-size:14px;letter-spacing:-.3px;margin:0}.section-title small{font-size:10px;text-transform:uppercase;color:var(--muted);letter-spacing:.06em}.counter{background:#e5e8dc;border-radius:6px;min-width:21px;padding:3px 6px;font-size:10px;text-align:center;margin-left:7px;display:inline-block;vertical-align:1px}.stats{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:16px}.stat{background:#eaece1;border:1px solid #e0e3d6;border-radius:16px;padding:17px 19px}.stat strong{font-size:29px;font-weight:650;letter-spacing:-1px;display:block}.stat span{font-size:11px;color:var(--muted);display:block;margin-top:3px}.journal-cards{display:grid;gap:12px}.empty{padding:30px 26px;background:#fff;border:1px solid var(--line);border-radius:var(--radius);min-height:220px;position:relative;overflow:hidden}.empty-symbol{display:grid;place-items:center;width:47px;height:47px;background:var(--soft);border-radius:14px;margin-bottom:24px;color:#798768}.empty h3{margin:0 0 8px;font-size:16px;letter-spacing:-.4px}.empty p{color:var(--muted);font-size:12px;line-height:1.7;max-width:240px;margin:0}.journal-card{background:#fff;border:1px solid var(--line);border-radius:18px;padding:20px}.card-heading{display:flex;align-items:start;gap:12px;justify-content:space-between;margin-bottom:15px}.card-heading h3{font-size:15px;letter-spacing:-.3px;margin:0;overflow-wrap:anywhere}.card-date{font-size:10px;color:var(--muted);white-space:nowrap;background:var(--paper);padding:4px 7px;border-radius:5px}.set{display:flex;align-items:baseline;gap:10px;padding:9px 0;border-top:1px solid #eff0e8;font-size:12px}.set-num{color:#9ba191;width:18px;font-size:10px}.set-weight{font-weight:600;flex:1}.set-reps{color:var(--muted)}.card-note{font-size:11px;color:var(--muted);line-height:1.6;margin:10px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}.tip{display:flex;gap:12px;padding:20px 4px;color:var(--muted)}.tip svg{margin-top:2px}.tip p{font-size:11px;line-height:1.7;margin:0;max-width:315px}.chat{border:1px solid #d9ddcf;background:#fff;border-radius:var(--radius);overflow:hidden;min-width:0;box-shadow:0 12px 35px #252f1a05}.chat-top{display:flex;justify-content:space-between;align-items:center;padding:19px 22px;background:var(--dark);color:#fff}.chat-profile{display:flex;gap:11px;align-items:center}.avatar{height:34px;width:34px;border-radius:11px;background:var(--lime);color:var(--dark);display:grid;place-items:center;font-size:16px;font-weight:850}.chat-top h2{font-size:13px;margin:0;font-weight:650}.chat-top p{font-size:10px;color:#a8b19c;margin:4px 0 0;display:flex;gap:5px;align-items:center}.chat-top p .dot{width:4px;height:4px;background:var(--lime)}.chat-label{font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:#9da894;border:1px solid #424b3d;padding:5px 7px;border-radius:5px}.messages{height:365px;overflow:auto;overscroll-behavior:contain;padding:22px;display:flex;flex-direction:column;gap:18px;scrollbar-width:thin;scrollbar-color:#d6dbcd transparent}.message{max-width:91%;align-self:flex-start;min-width:0}.message.user{align-self:flex-end}.message-label{font-size:8px;letter-spacing:.12em;color:#9a9e91;margin-bottom:6px;font-weight:650}.user .message-label{text-align:right}.bubble{font-size:12px;line-height:1.7;padding:13px 15px;border-radius:0 15px 15px 15px;background:#f0f2e9;white-space:pre-wrap;overflow-wrap:anywhere}.user .bubble{background:var(--lime);border-radius:15px 0 15px 15px}.message-buttons{display:grid;gap:5px;margin-top:7px}.button-row{display:flex;gap:5px;flex-wrap:wrap}.inline-button{background:#fff;border:1px solid #dce2d1;color:#566944;flex:1;min-width:100px;border-radius:8px;padding:8px 10px;font-size:10px;line-height:1.4}.inline-button:hover{background:#eff4e5;border-color:#bac8a9}.inline-button:disabled{opacity:.55}.loading{font-size:12px;color:var(--muted);padding:15px 0;line-height:1.7}.composer{border-top:1px solid #e8ebdf;padding:14px 18px 17px}.suggestion-caption{font-size:8px;text-transform:uppercase;letter-spacing:.12em;color:#8f9684;margin:0 0 8px}.suggestions{display:flex;flex-wrap:wrap;gap:6px;padding:0 0 12px}.chip{white-space:nowrap;flex-shrink:0;background:#f5f6ef;border:1px solid #e6e9dc;border-radius:6px;font-size:9px;color:#68765a;padding:6px 8px}.chip:hover{background:#eaf0dc}.input-wrap{display:flex;align-items:center;gap:10px;padding:8px 8px 8px 12px;background:#f5f6f0;border:1px solid #e1e5d7;border-radius:11px}.input-wrap:focus-within{border-color:#9cba65}textarea{resize:none;flex:1;border:0;background:none;color:var(--ink);outline:0!important;min-width:0;max-height:105px;height:24px;font-size:12px;line-height:24px;display:block;padding:0;margin:0}textarea::placeholder{color:#9a9f90}.send{border:0;width:33px;height:33px;display:grid;place-items:center;border-radius:8px;background:var(--dark);color:var(--lime);flex-shrink:0}.send:hover{background:#3a4930}.send:disabled{opacity:.35}.composer-foot{font-size:9px;color:#a0a593;margin:9px 0 0;display:flex;justify-content:space-between;gap:10px}.status{font-size:11px;color:#9f442e;line-height:1.5;margin:9px 0 0}.status:empty{display:none}.footer{display:flex;justify-content:space-between;gap:15px;border-top:1px solid var(--line);padding:18px 0 22px;color:#929886;font-size:9px}.footer span:last-child{text-align:right}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}@media(min-width:1450px){.intro{padding-top:55px}.messages{height:415px}}@media(max-width:850px){.shell{padding:0 24px}.header{height:80px}.header-right{gap:12px}.brand-sub{display:none}.intro{padding-top:30px;align-items:start}.date{padding-top:3px}.workspace{gap:18px;grid-template-columns:minmax(0,.75fr) minmax(0,1.25fr)}.messages{padding:17px;height:390px}.stats{gap:8px}.stat{padding:14px}.stat strong{font-size:25px}.journal-card{padding:16px}.card-heading{flex-direction:column;gap:7px}.chat-top{padding:17px}.composer{padding:13px}}@media(max-width:650px){.shell{padding:0 17px}.header{height:72px}.brand-name{font-size:21px}.brand-mark{width:33px;height:33px;border-radius:10px}.brand{gap:9px}.demo{font-size:9px;padding:7px 8px}.header-right{gap:8px}.reset{font-size:0;padding:8px}.reset svg{width:15px;height:15px}.intro{padding:26px 0 22px;display:block}.intro h1{font-size:31px;letter-spacing:-1.1px}.intro p{font-size:12px;max-width:300px;line-height:1.65;margin-top:10px}.date{margin-top:15px;font-size:10px}.workspace{display:flex;flex-direction:column;gap:24px}.chat{width:100%;order:0}.journal{width:100%;order:1}.messages{height:350px}.message{max-width:94%}.bubble{font-size:12px}.chat-top{padding:15px 17px}.composer{padding:12px 14px 14px}.suggestions{gap:5px}.chip{font-size:9px}.section-title{margin-bottom:13px}.stats{margin-bottom:12px}.stat{padding:13px 16px}.stat strong{font-size:26px}.empty{padding:22px;min-height:160px}.empty-symbol{width:36px;height:36px;margin-bottom:17px;float:right}.empty p{max-width:250px}.empty h3{padding-top:6px}.card-heading{flex-direction:row}.journal-cards{grid-template-columns:1fr}.tip{padding:15px 3px 0}.footer{font-size:8px;padding-bottom:20px}.composer-foot span:last-child{display:none}}@media(prefers-reduced-motion:no-preference){.message{animation:appear .18s ease-out}@keyframes appear{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}}
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="header">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 8v8m-3-6v4m15-6v8m3-6v4M6 12h12"/></svg></div>
+        <div><div class="brand-name">арнольд<span style="color:#95a77a">.</span></div><p class="brand-sub">Тренер и журнал тренировок</p></div>
+      </div>
+      <div class="header-right"><span class="demo"><span class="dot" aria-hidden="true"></span>Демо · без Telegram и AI</span><button class="reset" id="reset" title="Сбросить демо" aria-label="Сбросить демо"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10a9 9 0 1 1 2.5 8M3 4v6h6"/></svg>Сбросить</button></div>
+    </header>
+    <section class="intro" aria-labelledby="page-title">
+      <div><p class="eyebrow">Меньше записей в заметках. Больше прогресса.</p><h1 id="page-title">Твой тренер. <span>Твой прогресс.</span></h1><p>Запиши подходы или задай вопрос своими словами.<br>Арнольд поможет разобраться и спланировать следующий шаг.</p><p class="scope">Запись тренировок · Аналитика · Планы · Питание</p></div>
+      <div class="date"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 11h18"/></svg><span id="today">Загружаем журнал…</span></div>
+    </section>
+    <main class="workspace">
+      <aside class="journal" aria-labelledby="journal-title">
+        <div class="section-title"><h2 id="journal-title">Мой журнал <span class="counter" id="card-count">0</span></h2><small>Каждый подход считается</small></div>
+        <div class="stats"><div class="stat"><strong id="station-count">0</strong><span>тренажёров в журнале</span></div><div class="stat"><strong id="set-count">0</strong><span>подходов записано</span></div></div>
+        <div class="journal-cards" id="cards"><div class="empty"><div class="empty-symbol" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6 8v8m-3-6v4m15-6v8m3-6v4M6 12h12"/></svg></div><h3>Всё начинается с подхода</h3><p>Напиши в чат название тренажёра, вес и повторы. Здесь появится первая запись.</p></div></div>
+        <div class="tip"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M9 18h6m-5 3h4M8 14c-5-5 0-12 5-11s8 7 3 11l-1 2H9z"/></svg><p>Журнал — основа прогресса. Запиши несколько тренировок и попроси Арнольда оценить нагрузку, составить план или помочь с питанием.</p></div>
+      </aside>
+      <section class="chat" aria-labelledby="chat-title">
+        <div class="chat-top"><div class="chat-profile"><div class="avatar" aria-hidden="true">а.</div><div><h2 id="chat-title">Арнольд</h2><p><span class="dot" aria-hidden="true"></span>Твой фитнес-тренер</p></div></div><span class="chat-label">Пробный диалог</span></div>
+        <div class="messages" id="messages" role="log" aria-label="Диалог с Арнольдом" aria-live="polite" aria-relevant="additions"><div class="loading">Готовим место для первой тренировки…</div></div>
+        <div class="composer">
+          <p class="suggestion-caption">Запиши тренировку или задай вопрос тренеру</p>
+          <div class="suggestions" aria-label="Примеры сообщений"><button class="chip" data-prompt="Жим у окна 60 на 12, 70 на 8">Жим 60 × 12, 70 × 8</button><button class="chip" data-prompt="70 на 7">Ещё 70 × 7</button><button class="chip" data-prompt="В последнем восемь">Исправить повторы</button><button class="chip" data-prompt="/history">Мои тренажёры</button><button class="chip" data-prompt="Проанализируй мои тренировки">Проанализируй мои тренировки</button><button class="chip" data-prompt="Составь план на 3 дня">Составь план на 3 дня</button><button class="chip" data-prompt="Помоги с питанием">Помоги с питанием</button></div>
+          <form id="form"><label for="input" class="sr-only">Сообщение Арнольду</label><div class="input-wrap"><textarea id="input" rows="1" placeholder="Например: Жим у окна 60 на 12" maxlength="2000" autocomplete="off" enterkeyhint="send"></textarea><button class="send" id="send" type="submit" aria-label="Отправить сообщение" disabled><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button></div></form>
+          <p class="composer-foot"><span>Демо отвечает по сценариям; в Telegram работает AI.</span><span>Enter — отправить</span></p>
+          <p id="status" class="status" role="status" aria-live="polite"></p>
+        </div>
+      </section>
+    </main>
+    <footer class="footer"><span>АРНОЛЬД / ТРЕНЕР И ДНЕВНИК</span><span>Демо работает отдельно от твоего Telegram-журнала.</span></footer>
+  </div>
+  <script>
+    (() => {
+      'use strict';
+      const $ = (id) => document.getElementById(id);
+      const input = $('input');
+      let busy = false;
+      let signature = '';
+      const number = value => new Intl.NumberFormat('ru-RU', {maximumFractionDigits: 2}).format(value);
+      const dateLabel = value => {
+        const date = new Date(value + 'T12:00:00');
+        return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString('ru-RU', {day:'numeric', month:'long'});
+      };
+      const element = (tag, className, text) => {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+      };
+      function setBusy(value) {
+        busy = value;
+        input.disabled = value;
+        $('reset').disabled = value;
+        document.querySelectorAll('.chip, .inline-button').forEach(button => button.disabled = value);
+        $('send').disabled = value || !input.value.trim();
+        $('messages').setAttribute('aria-busy', String(value));
+      }
+      function render(state) {
+        const messages = Array.isArray(state.messages) ? state.messages : [];
+        const nextSignature = JSON.stringify(messages);
+        if (signature !== nextSignature) {
+          const nodes = messages.map(message => {
+            const user = message.role === 'user';
+            const wrapper = element('div', 'message' + (user ? ' user' : ''));
+            wrapper.append(element('div', 'message-label', user ? 'ТЫ' : 'АРНОЛЬД'), element('div', 'bubble', message.text || ''));
+            if (!user && Array.isArray(message.buttons) && message.buttons.length) {
+              const buttons = element('div', 'message-buttons');
+              for (const row of message.buttons) {
+                const line = element('div', 'button-row');
+                for (const button of row) {
+                  const node = element('button', 'inline-button', button.text);
+                  node.type = 'button';
+                  node.disabled = busy;
+                  node.addEventListener('click', () => submit({data:button.data}));
+                  line.append(node);
+                }
+                buttons.append(line);
+              }
+              wrapper.append(buttons);
+            }
+            return wrapper;
+          });
+          $('messages').replaceChildren(...nodes);
+          $('messages').scrollTop = $('messages').scrollHeight;
+          signature = nextSignature;
+        }
+        const cards = Array.isArray(state.cards) ? state.cards : [];
+        $('station-count').textContent = String(new Set(cards.map(card => card.station)).size);
+        $('set-count').textContent = String(cards.reduce((total, card) => total + (card.sets || []).length, 0));
+        $('card-count').textContent = String(cards.length);
+        if (state.today) $('today').textContent = dateLabel(state.today) + ' · день тренировки';
+        if (!cards.length) {
+          $('cards').replaceChildren();
+          const empty = element('div', 'empty');
+          empty.append(element('div', 'empty-symbol', '01'), element('h3', '', 'Всё начинается с подхода'), element('p', '', 'Напиши в чат название тренажёра, вес и повторы. Здесь появится первая запись.'));
+          $('cards').append(empty);
+          return;
+        }
+        $('cards').replaceChildren(...cards.map(card => {
+          const node = element('article', 'journal-card');
+          const heading = element('div', 'card-heading');
+          heading.append(element('h3', '', card.station), element('span', 'card-date', dateLabel(card.date)));
+          node.append(heading);
+          (card.sets || []).forEach((set, index) => {
+            const row = element('div', 'set');
+            const suffix = {kg:'кг', kg_per_hand:'кг на руку', kg_per_side:'кг на сторону'}[set.load_kind] || 'кг';
+            const load = set.load_kind === 'bodyweight' ? 'Свой вес' : number(set.kg) + ' ' + suffix;
+            row.append(element('span', 'set-num', String(set.position || index + 1).padStart(2, '0')), element('span', 'set-weight', load), element('span', 'set-reps', '× ' + number(set.reps) + ' повт.'));
+            node.append(row);
+          });
+          if (card.session_note) node.append(element('p', 'card-note', 'Ощущения: ' + card.session_note));
+          if (card.next_time) node.append(element('p', 'card-note', 'На следующий раз: ' + card.next_time));
+          return node;
+        }));
+      }
+      async function request(url, body) {
+        const response = await fetch(url, {method:body === undefined ? 'GET' : 'POST', credentials:'same-origin', headers:body === undefined ? {} : {'Content-Type':'application/json'}, body:body === undefined ? undefined : JSON.stringify(body)});
+        if (!response.ok) throw new Error('Сервер временно недоступен. Попробуй ещё раз.');
+        return await response.json();
+      }
+      async function submit(payload) {
+        if (busy) return;
+        const original = input.value;
+        setBusy(true);
+        $('status').textContent = '';
+        try {
+          render(await request('/api/message', payload));
+          if (payload.text !== undefined) {
+            input.value = '';
+            input.style.height = '24px';
+          }
+        } catch (error) {
+          $('status').textContent = error.message || 'Не удалось отправить сообщение.';
+          input.value = original;
+        } finally {
+          setBusy(false);
+        }
+      }
+      $('form').addEventListener('submit', event => {
+        event.preventDefault();
+        const text = input.value.trim();
+        if (text) submit({text});
+      });
+      input.addEventListener('input', () => {
+        $('send').disabled = busy || !input.value.trim();
+        input.style.height = '24px';
+        input.style.height = Math.min(input.scrollHeight, 105) + 'px';
+      });
+      input.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+          event.preventDefault();
+          if (input.value.trim()) $('form').requestSubmit();
+        }
+      });
+      document.querySelectorAll('[data-prompt]').forEach(button => button.addEventListener('click', () => submit({text:button.dataset.prompt})));
+      $('reset').addEventListener('click', async () => {
+        if (busy) return;
+        setBusy(true);
+        $('status').textContent = '';
+        try {
+          render(await request('/api/reset', {}));
+          input.value = '';
+          input.style.height = '24px';
+        } catch (error) {
+          $('status').textContent = error.message;
+        } finally {
+          setBusy(false);
+        }
+      });
+      // Keep the latest reply visible when the layout switches to a phone width.
+      window.matchMedia('(max-width:650px)').addEventListener('change', () => {
+        $('messages').scrollTop = $('messages').scrollHeight;
+      });
+      async function start() {
+        setBusy(true);
+        try { render(await request('/api/state')); }
+        catch (error) { $('messages').replaceChildren(element('div', 'loading', 'Не удалось загрузить журнал. Обнови страницу, чтобы повторить.')); $('status').textContent = error.message; }
+        finally { setBusy(false); }
+      }
+      start();
+    })();
+  </script>
+</body>
+</html>
