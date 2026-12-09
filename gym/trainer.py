@@ -21,6 +21,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from .ai import AI, AIError, AIResponseError
 from .db import Base, Event, Storage, utcnow
+from .dialog import command_text
 from .domain import DomainService
 from .fitness_metrics import summarize_workouts
 
@@ -284,8 +285,7 @@ class TrainerService:
         }
 
     async def handle_input(self, update_id, owner_id, day, text, input_type="text"):
-        normal = " ".join(text.casefold().split()).split("@")[0]
-        if normal in {"/start", "/cancel", "/history", "мои тренажёры"}:
+        if command_text(text) in {"/start", "/cancel", "/history", "мои тренажёры"}:
             return await self.dialog.handle_input(update_id, owner_id, day, text, input_type)
         lock = self._locks.setdefault(update_id, asyncio.Lock())
         async with lock:

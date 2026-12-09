@@ -23,6 +23,18 @@ def _normal(value: str) -> str:
     return " ".join(value.casefold().split())
 
 
+def command_text(value: str) -> str:
+    """Normalized text; a slash command loses its @bot suffix and arguments.
+
+    Telegram deep links deliver ``/start <payload>``, and users may add words after
+    a command. Neither turns the command into free text for the model.
+    """
+    normal = _normal(value)
+    if normal.startswith("/"):
+        return normal.split(" ", 1)[0].split("@", 1)[0]
+    return normal
+
+
 def _number(value: Any) -> str:
     return f"{value:g}" if isinstance(value, (int, float)) else str(value)
 
@@ -142,7 +154,7 @@ class DialogService:
                         before = deepcopy(dialog)
                 state = deepcopy(before["state"])
                 command = None
-                simple = input_type in ("button", "failure") or _normal(raw).split("@")[0] in (
+                simple = input_type in ("button", "failure") or command_text(raw) in (
                     "/start",
                     "/cancel",
                     "/history",
@@ -303,7 +315,7 @@ class DialogService:
         origin=None,
     ):
         common = {"input_type": origin or input_type}
-        normal = _normal(raw).split("@")[0]
+        normal = command_text(raw)
         if input_type == "failure":
             await self._event(
                 storage, owner, day, update_id, "processing_failed", {"reason": raw, **common}
