@@ -295,9 +295,16 @@ class DialogService:
             "station_names": relevant_names,
         }
 
-    async def _event(self, storage, owner, day, update_id, kind, payload):
+    async def _event(self, storage, owner, day, update_id, kind, payload, *, message_day=None):
+        # training_date is the workout the event is about; message_date is the local
+        # day the user acted. They differ for backdated input («вчера …»).
         await storage.add_event(
-            owner, day, update_id, kind, {"training_date": day.isoformat(), **payload}
+            owner, day, update_id, kind,
+            {
+                "training_date": day.isoformat(),
+                "message_date": (message_day or day).isoformat(),
+                **payload,
+            },
         )
 
     async def _dispatch(
@@ -422,6 +429,7 @@ class DialogService:
                     "copied": action == "repeat",
                     **common,
                 },
+                message_day=day,
             )
             state.pop("draft", None)
             state.pop("edit", None)
@@ -459,7 +467,10 @@ class DialogService:
             buttons = [
                 [_button(c["station"], _cb(day, "c", c) + ":" + token)] for c in candidates[:8]
             ]
-            await self._event(storage, owner, target, update_id, "clarification_requested", common)
+            await self._event(
+                storage, owner, target, update_id, "clarification_requested", common,
+                message_day=day,
+            )
             return _result("Какой тренажёр вы имеете в виду?", buttons)
         if candidates:
             name = candidates[0]["station"]
@@ -586,7 +597,10 @@ class DialogService:
         if question:
             token = secrets.token_hex(4)
             state["draft"] = {"command": command, "text": raw, "kind": "clarify", "token": token}
-            await self._event(storage, owner, target, update_id, "clarification_requested", common)
+            await self._event(
+                storage, owner, target, update_id, "clarification_requested", common,
+                message_day=day,
+            )
             return _result(question, [[_button("Отменить ввод", _cb(day, "x") + ":" + token)]])
         # A partial correction of yesterday must never silently materialize all sets.
         if implicit:
@@ -631,7 +645,10 @@ class DialogService:
                 "destination_revision": destination_revision,
                 "token": token,
             }
-            await self._event(storage, owner, target, update_id, "clarification_requested", common)
+            await self._event(
+                storage, owner, target, update_id, "clarification_requested", common,
+                message_day=day,
+            )
             return _result(
                 "Остальные подходы выполнены как в прошлый раз? Подтвердите повтор, и я внесу указанное изменение.",
                 [
@@ -1048,6 +1065,7 @@ class DialogService:
                     "revision": restored["revision"],
                     "input_type": origin,
                 },
+                message_day=day,
             )
             state.pop("draft", None)
             state.pop("edit", None)
@@ -1152,6 +1170,7 @@ class DialogService:
                     "copied": True,
                     "input_type": origin,
                 },
+                message_day=day,
             )
             state.pop("draft", None)
             state.pop("edit", None)

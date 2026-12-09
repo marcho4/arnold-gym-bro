@@ -1,6 +1,11 @@
 WITH event_facts AS (
     SELECT id, user_id, event_type,
            (properties ->> 'training_date')::date AS training_date,
+           -- The local day of the message; older events only have training_date.
+           coalesce(
+               (properties ->> 'message_date')::date,
+               (properties ->> 'training_date')::date
+           ) AS message_date,
            (properties ->> 'station_id')::bigint AS station_id,
            (properties ->> 'set_count')::integer AS set_count,
            properties ->> 'input_type' AS input_type
@@ -8,7 +13,8 @@ WITH event_facts AS (
     WHERE event_type IN ('entry_saved', 'history_requested')
 ), first_save AS (
     SELECT DISTINCT ON (user_id)
-           user_id, id AS event_id, training_date AS first_save_date
+           user_id, id AS event_id, training_date AS first_save_date,
+           message_date AS first_save_message_date
     FROM event_facts
     WHERE event_type = 'entry_saved'
     ORDER BY user_id, id
@@ -23,7 +29,7 @@ WITH event_facts AS (
     JOIN first_save AS f ON f.user_id = h.user_id
     WHERE h.event_type = 'history_requested'
       AND h.input_type IN ('text', 'voice', 'button')
-      AND h.training_date > f.first_save_date
+      AND h.message_date > f.first_save_message_date
       AND h.id > f.event_id
 )
 SELECT u.id AS user_id,

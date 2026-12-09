@@ -346,6 +346,7 @@ class TrainerService:
                     result = {"text": answer.answer, "buttons": []}
                     await storage.add_event(owner_id, day, update_id, "coach_answered", {
                         "input_type": input_type, "training_date": day.isoformat(),
+                        "message_date": day.isoformat(),
                     })
                 await storage.record_processed(update_id, owner_id, result)
                 return result

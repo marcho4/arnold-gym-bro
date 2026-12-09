@@ -32,6 +32,8 @@ async def test_pilot_report_counts_active_cards_and_ordered_return_funnel():
                 "automatic",
                 "undone",
                 "notes_only",
+                "backdated_same_day",
+                "backdated_next_day",
             ]
             owners = {name: base_owner + index for index, name in enumerate(cases)}
             session.add_all(User(id=owner) for owner in owners.values())
@@ -48,7 +50,9 @@ async def test_pilot_report_counts_active_cards_and_ordered_return_funnel():
 
             sequence = 0
 
-            async def event(case, kind, day, station="Жим", input_type=None, set_count=1):
+            async def event(
+                case, kind, day, station="Жим", input_type=None, set_count=1, message_date=None
+            ):
                 nonlocal sequence
                 sequence += 1
                 properties = {
@@ -58,6 +62,8 @@ async def test_pilot_report_counts_active_cards_and_ordered_return_funnel():
                     or ("button" if kind == "history_requested" else "text"),
                     "set_count": set_count if kind == "entry_saved" else None,
                 }
+                if message_date is not None:
+                    properties["message_date"] = message_date
                 # Deliberately reverse wall-clock order: IDs define causality.
                 session.add(
                     Event(
@@ -84,7 +90,7 @@ async def test_pilot_report_counts_active_cards_and_ordered_return_funnel():
                 await session.flush()
 
             await event("never_saved", "history_requested", "2026-01-02")
-            for case in cases[1:]:
+            for case in cases[1:-2]:
                 await event(case, "entry_saved", "2026-01-01")
             await event("same_day", "history_requested", "2026-01-01")
             await event("same_day", "entry_saved", "2026-01-01")
@@ -129,6 +135,16 @@ async def test_pilot_report_counts_active_cards_and_ordered_return_funnel():
             await event("notes_only", "entry_saved", "2026-01-02", set_count=0)
             await entry("notes_only", "2026-01-01")
 
+            # «Вчера …» on Jan 2 saves Jan 1. Opening the station on Jan 2 is the same
+            # visit, not a return on a later day; a Jan 3 visit is.
+            for case, history_day in (("backdated_same_day", "2026-01-02"),
+                                      ("backdated_next_day", "2026-01-03")):
+                await event(case, "entry_saved", "2026-01-01", message_date="2026-01-02")
+                await entry(case, "2026-01-01")
+                await event(case, "history_requested", history_day, message_date=history_day)
+                await event(case, "entry_saved", history_day, message_date=history_day)
+                await entry(case, history_day)
+
             all_rows = (await session.execute(text(PILOT_SQL))).mappings().all()
             by_owner = {row["user_id"]: dict(row) for row in all_rows}
             expected = {
@@ -141,6 +157,8 @@ async def test_pilot_report_counts_active_cards_and_ordered_return_funnel():
                 "automatic": (date(2026, 1, 1), 2, False, False),
                 "undone": (date(2026, 1, 1), 0, False, False),
                 "notes_only": (date(2026, 1, 1), 1, True, False),
+                "backdated_same_day": (date(2026, 1, 1), 2, False, False),
+                "backdated_next_day": (date(2026, 1, 1), 2, True, True),
             }
             fields = (
                 "first_save_date",

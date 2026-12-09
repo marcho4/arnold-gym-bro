@@ -333,3 +333,12 @@ async def test_slash_command_arguments_do_not_reach_the_parser(chat):
     welcome = await chat.send("/start from-site")
     assert welcome["text"].startswith("Я Арнольд")
     assert len(chat.calls) == 1
+
+
+async def test_backdated_events_keep_the_message_day_for_the_pilot_report(chat):
+    await chat.send("Вчера жим 60 на 12", command(sets=[full()], training_date=D1.isoformat()), D2)
+    async with chat.sessions() as session:
+        (saved,) = await session.scalars(select(Event).where(Event.user_id == chat.owner))
+    assert saved.event_type == "entry_saved"
+    assert saved.properties["training_date"] == D1.isoformat()
+    assert saved.properties["message_date"] == D2.isoformat()
