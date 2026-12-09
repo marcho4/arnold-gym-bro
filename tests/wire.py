@@ -118,7 +118,9 @@ class Conversation:
         service = DialogService(self.sessions, self.ai.parse)
         self.dp = dispatcher(service, self.ai, ZoneInfo("Europe/Moscow"), lambda: self.now)
 
-    async def send(self, text=None, data=None, voice=None, owner=None, uid=None, group=False):
+    async def send(
+        self, text=None, data=None, voice=None, owner=None, uid=None, group=False, inaccessible=False
+    ):
         owner = owner or self.owner
         uid = next(self.ids) if uid is None else uid
         user = {"id": owner, "is_bot": False, "first_name": "А"}
@@ -130,6 +132,9 @@ class Conversation:
         }
         if data is not None:
             msg["date"] -= 86400
+            if inaccessible:
+                # Telegram sends only chat, id and date=0 when the bot cannot read the message.
+                msg = {"chat": msg["chat"], "message_id": msg["message_id"], "date": 0}
             body = {
                 "callback_query": {
                     "id": str(uid),
