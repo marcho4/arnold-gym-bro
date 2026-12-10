@@ -115,7 +115,7 @@ class Conversation:
         self.restart()
 
     def restart(self):
-        service = DialogService(self.sessions, self.ai.parse)
+        service = DialogService(self.sessions, self.ai)
         self.dp = dispatcher(service, self.ai, ZoneInfo("Europe/Moscow"), lambda: self.now)
 
     async def send(

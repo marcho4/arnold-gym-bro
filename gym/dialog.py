@@ -15,6 +15,7 @@ from typing import Any
 
 from gym.db import ConflictError, Storage
 from gym.domain import DomainError, DomainService
+from gym.analytics import WorkoutReader
 
 log = logging.getLogger(__name__)
 
@@ -196,6 +197,16 @@ class DialogService:
                     context = self._context(state, cards, context_cards, day, context_day, raw)
                     parse = getattr(self.parser, "parse", self.parser)
                     command = _payload(await parse(raw, context))
+                analysis = None
+                parsed_commands = command.get("commands", [command]) if command else []
+                if any(c.get("action") == "analyze" for c in parsed_commands):
+                    if len(parsed_commands) != 1 or parsed_commands[0].get("sets"):
+                        raise ValueError("analysis must be a standalone request")
+                    analyze = getattr(self.parser, "analyze", None)
+                    if analyze is None:
+                        raise ValueError("analysis adapter unavailable")
+                    reader = WorkoutReader(self.store, owner_id, day)
+                    analysis = await analyze(raw, context, reader.query)
                 async with self.store() as session:
                     async with session.begin():
                         storage = Storage(session)
@@ -224,6 +235,12 @@ class DialogService:
                         elif pending_yesterday and not simple:
                             response = _result(
                                 "Начался новый день. Незавершённый ввод сброшен. Напишите тренажёр и сегодняшние подходы заново."
+                            )
+                        elif analysis is not None:
+                            response = _result(analysis)
+                            await self._event(
+                                storage, owner_id, day, update_id, "analysis_requested",
+                                {"input_type": input_type},
                             )
                         else:
                             response = await self._dispatch(

@@ -18,7 +18,8 @@ from typing import Annotated, Any, Literal, Mapping, Protocol
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from .prompt import SYSTEM_PROMPT
+from .prompt import ANALYSIS_PROMPT, SYSTEM_PROMPT
+from .analytics import HistoryQuery, HISTORY_TOOL, MAX_QUERIES
 
 
 MAX_VOICE_BYTES = 8 * 1024 * 1024
@@ -62,7 +63,7 @@ class WorkoutSet(BaseModel):
 class WorkoutCommand(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    action: Literal["append", "repeat", "edit", "show", "clarify"]
+    action: Literal["append", "repeat", "edit", "show", "clarify", "analyze"]
     training_date: date | None
     station: str | None
     sets: list[WorkoutSet]
@@ -84,6 +85,13 @@ class WorkoutMessage(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     commands: list[WorkoutCommand] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def separate_analysis(self):
+        if any(c.action == "analyze" for c in self.commands):
+            if len(self.commands) != 1 or self.commands[0].sets:
+                raise ValueError("analysis must be a standalone read-only request")
+        return self
 
 
 class Settings(Protocol):
@@ -197,6 +205,80 @@ class AI:
             return WorkoutMessage.model_validate_json(content)
         except (ValueError, KeyError, TypeError, AttributeError, ValidationError) as exc:
             raise AIResponseError("AI returned an invalid workout command") from exc
+
+    async def analyze(self, text: str, context: Mapping[str, Any], query_history) -> str:
+        """Bounded tool loop; the caller binds the owner outside model arguments."""
+        messages = [
+            {"role": "system", "content": ANALYSIS_PROMPT},
+            {"role": "user", "content": json.dumps(
+                {"text": text, "context": context}, ensure_ascii=False, allow_nan=False
+            )},
+        ]
+        queries = 0
+        pending_pages = set()
+        clipped = False
+        while True:
+            response = await self._post(
+                self.settings.llm_base_url.rstrip("/") + "/chat/completions",
+                self.settings.llm_api_key,
+                json={
+                    "model": self.settings.llm_model,
+                    "stream": False,
+                    "messages": messages,
+                    "tools": [HISTORY_TOOL],
+                    # The first response must obtain evidence from the database.
+                    "tool_choice": "required" if queries == 0 else (
+                        "none" if queries >= MAX_QUERIES else "auto"
+                    ),
+                    "parallel_tool_calls": False,
+                    "max_tokens": 2400,
+                },
+            )
+            try:
+                choice = response.json()["choices"][0]
+                message = choice["message"]
+                if message.get("refusal") or choice.get("error"):
+                    raise ValueError("refused analysis")
+                calls = message.get("tool_calls")
+                if calls:
+                    if choice.get("finish_reason") != "tool_calls" or not isinstance(calls, list):
+                        raise ValueError("invalid tool response")
+                    if len(calls) != 1 or queries >= MAX_QUERIES:
+                        raise ValueError("tool budget exceeded")
+                    call = calls[0]
+                    if (call["type"] != "function" or not isinstance(call["id"], str)
+                            or not call["id"] or call["function"]["name"] != "query_workouts"):
+                        raise ValueError("unknown tool")
+                    arguments = HistoryQuery.model_validate_json(call["function"]["arguments"])
+                else:
+                    answer = message["content"]
+                    if (queries == 0 or choice.get("finish_reason", "stop") != "stop"
+                            or not isinstance(answer, str) or not answer.strip()
+                            or len(answer) > 16000):
+                        raise ValueError("invalid analysis")
+                    answer = answer.strip()
+                    if pending_pages or clipped:
+                        answer += (
+                            "\n\nАнализ частичный: часть записей или подробностей "
+                            "не вошла в выборку; показатели относятся к полученным данным."
+                        )
+                    return answer
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+                raise AIResponseError("AI returned an invalid analysis") from exc
+            result = await query_history(arguments)
+            scope = (arguments.start_date, arguments.end_date, arguments.station)
+            pending_pages.discard((*scope, arguments.offset))
+            if result.get("has_more"):
+                pending_pages.add((*scope, result["next_offset"]))
+            clipped = clipped or any(
+                entry.get("details_truncated") for entry in result.get("entries", [])
+            )
+            queries += 1
+            messages.append({"role": "assistant", "content": None, "tool_calls": calls})
+            messages.append({
+                "role": "tool", "tool_call_id": call["id"],
+                "content": json.dumps(result, ensure_ascii=False, allow_nan=False),
+            })
 
     async def transcribe(self, audio_bytes: bytes) -> str:
         """Convert a Telegram OGG recording to WAV, then transcribe Russian speech."""
