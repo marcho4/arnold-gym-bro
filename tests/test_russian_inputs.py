@@ -253,6 +253,7 @@ async def test_similar_station_names_and_another_user_remain_separate(chat):
     await chat.send(a)
     await chat.send(b)
     second_owner = chat.owner + 1
+    await chat.send(f"/allow {second_owner}")
     await chat.send(other, owner=second_owner)
     cards = {card["station"]: card for card in await chat.cards()}
     (foreign,) = await chat.cards(second_owner)

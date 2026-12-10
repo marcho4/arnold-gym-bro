@@ -2,12 +2,14 @@
 
 import wave
 from threading import Lock
+from typing import Annotated
 
 import numpy as np
 import onnx_asr
 import onnxruntime as ort
-from flask import Flask, abort, request
-from waitress import serve
+import uvicorn
+from fastapi import FastAPI, Form, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
 
 MODEL = "gigaam-v3-e2e-ctc"
 RATE = 16_000
@@ -15,19 +17,46 @@ MAX_FRAMES = 90 * RATE
 MAX_BODY = MAX_FRAMES * 2 + 64 * 1024  # WAV header and multipart fields
 
 
+class BodyLimit:
+    """Reject request bodies over the limit, whether or not Content-Length is sent."""
+
+    def __init__(self, app, limit: int):
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        length = dict(scope["headers"]).get(b"content-length")
+        if length is not None and (not length.isdigit() or int(length) > self.limit):
+            response = JSONResponse({"detail": "Request body too large"}, status_code=413)
+            return await response(scope, receive, send)
+        received = 0
+
+        async def limited():
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.limit:
+                    raise HTTPException(413, "Request body too large")
+            return message
+
+        await self.app(scope, limited, send)
+
+
 def decode_wav(stream):
     try:
         with wave.open(stream, "rb") as wav:
             if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (RATE, 1, 2):
-                abort(400, "Expected 16 kHz mono PCM16 WAV")
+                raise HTTPException(400, "Expected 16 kHz mono PCM16 WAV")
             frames = wav.getnframes()
             if not 0 < frames <= MAX_FRAMES:
-                abort(400, "Expected up to 90 seconds of audio")
+                raise HTTPException(400, "Expected up to 90 seconds of audio")
             pcm = wav.readframes(frames)
             if len(pcm) != frames * 2:
-                abort(400, "Incomplete WAV")
+                raise HTTPException(400, "Incomplete WAV")
     except (EOFError, wave.Error):
-        abort(400, "Invalid WAV")
+        raise HTTPException(400, "Invalid WAV") from None
     return np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
 
 
@@ -48,31 +77,35 @@ def segments(audio):
 
 
 def create_app(model):
-    app = Flask(__name__)
-    app.config["MAX_CONTENT_LENGTH"] = MAX_BODY
+    app = FastAPI(title="GigaAM STT", docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(BodyLimit, limit=MAX_BODY)
     inference = Lock()
 
     @app.get("/health")
     def health():
         return {"model": MODEL}
 
+    # A sync handler: FastAPI parses the form asynchronously, then runs the
+    # CPU-bound decoding and inference in its thread pool, off the event loop.
     @app.post("/v1/audio/transcriptions")
-    def transcribe():
-        if request.form.get("model") != MODEL:
-            abort(400, "Unknown model")
-        if (
-            request.form.get("language", "ru") != "ru"
-            or request.form.get("response_format", "json") != "json"
-        ):
-            abort(400, "Expected Russian audio and a JSON response")
-        upload = request.files.get("file")
-        if upload is None:
-            abort(400, "Missing WAV file")
-        audio = decode_wav(upload.stream)
+    def transcribe(
+        file: Annotated[UploadFile | None, Form()] = None,
+        model_name: Annotated[str | None, Form(alias="model")] = None,
+        language: Annotated[str, Form()] = "ru",
+        response_format: Annotated[str, Form()] = "json",
+    ):
+        if model_name != MODEL:
+            raise HTTPException(400, "Unknown model")
+        if language != "ru" or response_format != "json":
+            raise HTTPException(400, "Expected Russian audio and a JSON response")
+        if file is None:
+            raise HTTPException(400, "Missing WAV file")
+        file.file.seek(0)
+        audio = decode_wav(file.file)
         with inference:
             text = " ".join(model.recognize(chunk) for chunk in segments(audio)).strip()
         if not text:
-            abort(422, "No speech recognized")
+            raise HTTPException(422, "No speech recognized")
         return {"text": text}
 
     return app
@@ -91,4 +124,4 @@ if __name__ == "__main__":
         sess_options=options,
         providers=["CPUExecutionProvider"],
     )
-    serve(create_app(model), host="0.0.0.0", port=8080, max_request_body_size=MAX_BODY)
+    uvicorn.run(create_app(model), host="0.0.0.0", port=8080, access_log=False)

@@ -16,6 +16,7 @@ from aiogram.types import File, Update
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from gym.access import Access
 from gym.ai import AI
 from gym.bot import dispatcher
 from gym.config import Settings, database_url
@@ -112,11 +113,14 @@ class Conversation:
         self.owner = secrets.randbelow(10**14) + 10**12
         self.ids = itertools.count(secrets.randbelow(10**15))
         self.now = datetime(2026, 1, 5, 20, 59, tzinfo=timezone.utc)
+        self.access = Access(sessions, frozenset({self.owner}))
         self.restart()
 
     def restart(self):
         service = DialogService(self.sessions, self.ai)
-        self.dp = dispatcher(service, self.ai, ZoneInfo("Europe/Moscow"), lambda: self.now)
+        self.dp = dispatcher(
+            service, self.ai, ZoneInfo("Europe/Moscow"), self.access, lambda: self.now
+        )
 
     async def send(
         self, text=None, data=None, voice=None, owner=None, uid=None, group=False, inaccessible=False

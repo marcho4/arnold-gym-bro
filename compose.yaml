@@ -38,6 +38,7 @@ services:
     environment:
       <<: *db-env
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      ADMIN_IDS: ${ADMIN_IDS:-}
       APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Moscow}
       LLM_BASE_URL: ${LLM_BASE_URL:-https://openrouter.ai/api/v1}
       LLM_API_KEY: ${LLM_API_KEY:-}
@@ -74,33 +75,6 @@ services:
     depends_on:
       test-db:
         condition: service_healthy
-  preview-db:
-    image: postgres:16
-    profiles: [preview]
-    environment:
-      POSTGRES_DB: gym_preview
-      POSTGRES_USER: preview
-      POSTGRES_PASSWORD: preview-local-only
-    tmpfs:
-      - /var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U preview -d gym_preview"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
-  preview:
-    <<: *app
-    profiles: [preview]
-    environment:
-      POSTGRES_HOST: preview-db
-      POSTGRES_DB: gym_preview
-      POSTGRES_USER: preview
-      POSTGRES_PASSWORD: preview-local-only
-    command: ["sh", "-ec", "alembic upgrade head && python -m gym.preview"]
-    ports:
-      - "3000:3000"
-    depends_on:
-      preview-db:
-        condition: service_healthy
+
 volumes:
   gym-data:

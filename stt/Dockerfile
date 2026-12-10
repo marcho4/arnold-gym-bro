@@ -1,7 +1,8 @@
 FROM python:3.12-slim-bookworm
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 OPENBLAS_NUM_THREADS=1
-RUN pip install --no-cache-dir onnx-asr==0.10.2 onnxruntime==1.23.2 numpy==1.26.4 Flask==3.1.3 waitress==3.0.2 && pip check
+RUN pip install --no-cache-dir onnx-asr==0.10.2 onnxruntime==1.23.2 numpy==1.26.4 \
+    fastapi==0.167.0 starlette==1.10.0 uvicorn==0.56.0 python-multipart==0.0.34 && pip check
 
 # Quantized CPU export of GigaAM-v3 E2E CTC. Include only this variant.
 WORKDIR /app/model

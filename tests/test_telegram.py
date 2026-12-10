@@ -91,6 +91,7 @@ async def test_voice_text_same_content_and_group_ignored(chat):
     assert await chat.send(voice={}, group=True) is None
     await chat.send(voice={})
     owner2 = chat.owner + 1
+    await chat.send(f"/allow {owner2}")
     await chat.send(FIRST, owner=owner2)
     (a,) = await chat.cards()
     (b,) = await chat.cards(owner2)
@@ -116,6 +117,7 @@ async def test_append_replay_and_transport_failure_after_commit(chat):
 async def test_foreign_button_and_stale_double_repeat(chat):
     reply = await chat.send(FIRST)
     edit = chat.button(reply, "Исправить")
+    await chat.send(f"/allow {chat.owner + 1}")
     other = await chat.send(data=edit, owner=chat.owner + 1)
     assert "Жим у окна" not in other.text and not await chat.cards(chat.owner + 1)
     chat.now += timedelta(days=1)
@@ -207,3 +209,31 @@ async def test_sparse_repeat_from_provider_needs_confirmation_for_other_sets(cha
     assert len(await chat.cards()) == 1
     await chat.send("да")
     assert [s["reps"] for s in (await chat.cards())[0]["sets"]] == [12, 10, 9]
+
+
+async def test_stranger_is_denied_until_admin_allows_and_after_deny(chat):
+    friend = chat.owner + 7
+    denied = await chat.send(FIRST, owner=friend)
+    assert str(friend) in denied.text and "закрытый" in denied.text
+    await chat.send(voice={}, owner=friend)
+    assert chat.telegram.downloads == []
+    assert not await chat.cards(friend) and chat.providers["texts"] == []
+
+    reply = await chat.send(FIRST)
+    edit = chat.button(reply, "Исправить")
+    assert await chat.send(data=edit, owner=friend) is None  # buttons are ignored silently
+
+    assert "может пользоваться" in (await chat.send(f"/allow {friend}")).text
+    assert "уже есть" in (await chat.send(f"/allow {friend}")).text
+    assert str(friend) in (await chat.send("/users")).text
+    await chat.send(FIRST, owner=friend)
+    assert len(await chat.cards(friend)) == 1
+
+    assert "только администратору" in (await chat.send(f"/allow {friend + 1}", owner=friend)).text
+    assert "закрытый" in (await chat.send(FIRST, owner=friend + 1)).text
+
+    assert "закрыт" in (await chat.send(f"/deny {friend}")).text
+    assert "закрытый" in (await chat.send(FIRST, owner=friend)).text
+    assert "не было" in (await chat.send(f"/deny {friend}")).text
+    assert "администратор" in (await chat.send(f"/deny {chat.owner}")).text
+    assert "Использование" in (await chat.send("/allow vasya")).text

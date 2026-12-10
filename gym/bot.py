@@ -20,6 +20,7 @@ from aiogram.types import (
 )
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from .access import DENIED, Access
 from .ai import AI, AIError, MAX_VOICE_BYTES, MAX_VOICE_SECONDS, VoiceError
 from .config import Settings, database_url
 from .dialog import DialogService
@@ -58,7 +59,7 @@ async def send_result(message: MaybeInaccessibleMessage, result: dict):
     )
 
 
-def dispatcher(dialog, ai, zone, now=lambda: datetime.now(timezone.utc)):
+def dispatcher(dialog, ai, zone, access: Access, now=lambda: datetime.now(timezone.utc)):
     router = Router()
 
     @router.message()
@@ -70,6 +71,15 @@ def dispatcher(dialog, ai, zone, now=lambda: datetime.now(timezone.utc)):
         ):
             return
         owner = message.from_user.id
+        if not await access.is_allowed(owner):
+            log.info("access_denied")
+            await message.answer(DENIED.format(id=owner))
+            return
+        if message.text:
+            reply = await access.handle_command(owner, message.text)
+            if reply is not None:
+                await message.answer(reply)
+                return
         uid = event_update.update_id
         day = message.date.astimezone(zone).date()
         if message.voice:
@@ -120,6 +130,8 @@ def dispatcher(dialog, ai, zone, now=lambda: datetime.now(timezone.utc)):
             return
         if message.chat.id != query.from_user.id:
             return
+        if not await access.is_allowed(query.from_user.id):
+            return
         result = await dialog.handle_callback(
             event_update.update_id, query.from_user.id, day, query.data
         )
@@ -144,13 +156,18 @@ async def main():
     settings = Settings.load()
     if not settings.telegram_token or not settings.llm_api_key:
         raise SystemExit("Заполните TELEGRAM_BOT_TOKEN и LLM_API_KEY в .env.")
+    if not settings.admin_ids:
+        # The bot still answers with the sender's ID so the owner can find theirs.
+        log.warning("ADMIN_IDS is empty: every user is denied")
     engine = create_async_engine(database_url(), pool_pre_ping=True)
     try:
         async with httpx.AsyncClient() as client, Bot(settings.telegram_token) as bot:
             ai = AI(client, settings)
-            journal = DialogService(async_sessionmaker(engine, expire_on_commit=False), ai.parse)
+            sessions = async_sessionmaker(engine, expire_on_commit=False)
+            journal = DialogService(sessions, ai.parse)
             dialog = TrainerService(journal, FitnessAI(client, settings))
-            dp = dispatcher(dialog, ai, settings.timezone)
+            access = Access(sessions, settings.admin_ids)
+            dp = dispatcher(dialog, ai, settings.timezone, access)
             await dp.start_polling(
                 bot,
                 handle_as_tasks=False,

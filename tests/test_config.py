@@ -47,3 +47,13 @@ def test_database_url_escapes_password(monkeypatch):
     password = "test#%@:?"
     monkeypatch.setenv("POSTGRES_PASSWORD", password)
     assert make_url(database_url()).password == password
+
+
+def test_admin_ids(monkeypatch):
+    monkeypatch.setenv("ADMIN_IDS", "")
+    assert Settings.load().admin_ids == frozenset()
+    monkeypatch.setenv("ADMIN_IDS", " 123, 456 789 ")
+    assert Settings.load().admin_ids == {123, 456, 789}
+    monkeypatch.setenv("ADMIN_IDS", "@vasya")
+    with pytest.raises(ValueError, match="ADMIN_IDS"):
+        Settings.load()

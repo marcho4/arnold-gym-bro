@@ -15,6 +15,16 @@ def database_url() -> str:
     ).render_as_string(hide_password=False)
 
 
+def parse_ids(value: str) -> frozenset[int]:
+    try:
+        ids = frozenset(int(part) for part in value.replace(",", " ").split())
+    except ValueError:
+        raise ValueError("ADMIN_IDS — числовые Telegram ID через запятую") from None
+    if any(i <= 0 for i in ids):
+        raise ValueError("ADMIN_IDS — числовые Telegram ID через запятую")
+    return ids
+
+
 @dataclass(frozen=True)
 class Settings:
     telegram_token: str
@@ -25,6 +35,7 @@ class Settings:
     stt_base_url: str
     stt_api_key: str
     stt_model: str
+    admin_ids: frozenset[int] = frozenset()
 
     @classmethod
     def load(cls):
@@ -48,4 +59,5 @@ class Settings:
             stt_base_url=stt_url,
             stt_api_key=stt_key,
             stt_model=stt_model,
+            admin_ids=parse_ids(os.getenv("ADMIN_IDS", "")),
         )
