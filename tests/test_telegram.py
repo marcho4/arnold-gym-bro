@@ -130,6 +130,15 @@ async def test_foreign_button_and_stale_double_repeat(chat):
     assert chat.providers["texts"] == [FIRST]
 
 
+async def test_button_on_inaccessible_message_still_replies_in_private_chat(chat):
+    reply = await chat.send(FIRST)
+    menu = chat.button(reply, "Мои тренажёры")
+    answer = await chat.send(data=menu, inaccessible=True)
+    assert answer is not None and answer.chat_id == chat.owner
+    assert answer.text == "Мои тренажёры"
+    assert await chat.send(data=menu, inaccessible=True, group=True) is None
+
+
 @pytest.mark.parametrize(
     "failure", ["duration", "metadata", "actual_size", "broken_audio", "stt_timeout", "schema"]
 )

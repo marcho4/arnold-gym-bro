@@ -321,3 +321,16 @@ async def test_bad_route_response_is_not_executed(content, finish_reason):
     }))) as http:
         with pytest.raises(AIResponseError):
             await FitnessAI(http, Settings.load()).route("text", {})
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("/start ref42", "Я Арнольд"),
+    ("/START@ArnoldGymBot promo", "Я Арнольд"),
+    ("/history всё", "Пока нет записей"),
+    ("/cancel пожалуйста", "Незавершённый ввод отменён"),
+])
+async def test_slash_commands_with_arguments_bypass_routing(chat, text, expected):
+    # Telegram deep links send "/start <payload>"; arguments never make a command an AI request.
+    reply = await chat.send(text)
+    assert expected in reply["text"]
+    assert chat.coach.routes == [] and chat.journal_calls == []

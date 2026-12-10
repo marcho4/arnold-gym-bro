@@ -14,6 +14,7 @@ from aiogram.types import (
     ErrorEvent,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    MaybeInaccessibleMessage,
     Message,
     Update,
 )
@@ -34,7 +35,7 @@ class VoiceBuffer(BytesIO):
         return super().write(data)
 
 
-async def send_result(message: Message, result: dict):
+async def send_result(message: MaybeInaccessibleMessage, result: dict):
     if "messages" in result:
         for reply in result["messages"]:
             await send_result(message, reply)
@@ -112,8 +113,10 @@ def dispatcher(dialog, ai, zone, now=lambda: datetime.now(timezone.utc)):
             await query.answer()
         except TelegramAPIError:
             pass  # An expired spinner does not prevent replay of a committed response.
+        # Telegram may attach an InaccessibleMessage (chat and id only). The button
+        # data is still valid, and the reply goes to the same private chat.
         message = query.message
-        if not isinstance(message, Message) or message.chat.type != "private" or not query.data:
+        if message is None or message.chat.type != "private" or not query.data:
             return
         if message.chat.id != query.from_user.id:
             return

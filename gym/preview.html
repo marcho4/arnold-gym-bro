@@ -133,14 +133,15 @@
         if (!response.ok) throw new Error('Сервер временно недоступен. Попробуй ещё раз.');
         return await response.json();
       }
-      async function submit(payload) {
+      // Only a message typed in the composer clears it; chips and buttons keep a draft.
+      async function submit(payload, fromComposer = false) {
         if (busy) return;
         const original = input.value;
         setBusy(true);
         $('status').textContent = '';
         try {
           render(await request('/api/message', payload));
-          if (payload.text !== undefined) {
+          if (fromComposer) {
             input.value = '';
             input.style.height = '24px';
           }
@@ -154,7 +155,7 @@
       $('form').addEventListener('submit', event => {
         event.preventDefault();
         const text = input.value.trim();
-        if (text) submit({text});
+        if (text) submit({text}, true);
       });
       input.addEventListener('input', () => {
         $('send').disabled = busy || !input.value.trim();

@@ -23,6 +23,18 @@ def _normal(value: str) -> str:
     return " ".join(value.casefold().split())
 
 
+def command_text(value: str) -> str:
+    """Normalized text; a slash command loses its @bot suffix and arguments.
+
+    Telegram deep links deliver ``/start <payload>``, and users may add words after
+    a command. Neither turns the command into free text for the model.
+    """
+    normal = _normal(value)
+    if normal.startswith("/"):
+        return normal.split(" ", 1)[0].split("@", 1)[0]
+    return normal
+
+
 def _number(value: Any) -> str:
     return f"{value:g}" if isinstance(value, (int, float)) else str(value)
 
@@ -142,7 +154,7 @@ class DialogService:
                         before = deepcopy(dialog)
                 state = deepcopy(before["state"])
                 command = None
-                simple = input_type in ("button", "failure") or _normal(raw).split("@")[0] in (
+                simple = input_type in ("button", "failure") or command_text(raw) in (
                     "/start",
                     "/cancel",
                     "/history",
@@ -283,9 +295,16 @@ class DialogService:
             "station_names": relevant_names,
         }
 
-    async def _event(self, storage, owner, day, update_id, kind, payload):
+    async def _event(self, storage, owner, day, update_id, kind, payload, *, message_day=None):
+        # training_date is the workout the event is about; message_date is the local
+        # day the user acted. They differ for backdated input («вчера …»).
         await storage.add_event(
-            owner, day, update_id, kind, {"training_date": day.isoformat(), **payload}
+            owner, day, update_id, kind,
+            {
+                "training_date": day.isoformat(),
+                "message_date": (message_day or day).isoformat(),
+                **payload,
+            },
         )
 
     async def _dispatch(
@@ -303,7 +322,7 @@ class DialogService:
         origin=None,
     ):
         common = {"input_type": origin or input_type}
-        normal = _normal(raw).split("@")[0]
+        normal = command_text(raw)
         if input_type == "failure":
             await self._event(
                 storage, owner, day, update_id, "processing_failed", {"reason": raw, **common}
@@ -410,6 +429,7 @@ class DialogService:
                     "copied": action == "repeat",
                     **common,
                 },
+                message_day=day,
             )
             state.pop("draft", None)
             state.pop("edit", None)
@@ -447,7 +467,10 @@ class DialogService:
             buttons = [
                 [_button(c["station"], _cb(day, "c", c) + ":" + token)] for c in candidates[:8]
             ]
-            await self._event(storage, owner, target, update_id, "clarification_requested", common)
+            await self._event(
+                storage, owner, target, update_id, "clarification_requested", common,
+                message_day=day,
+            )
             return _result("Какой тренажёр вы имеете в виду?", buttons)
         if candidates:
             name = candidates[0]["station"]
@@ -574,7 +597,10 @@ class DialogService:
         if question:
             token = secrets.token_hex(4)
             state["draft"] = {"command": command, "text": raw, "kind": "clarify", "token": token}
-            await self._event(storage, owner, target, update_id, "clarification_requested", common)
+            await self._event(
+                storage, owner, target, update_id, "clarification_requested", common,
+                message_day=day,
+            )
             return _result(question, [[_button("Отменить ввод", _cb(day, "x") + ":" + token)]])
         # A partial correction of yesterday must never silently materialize all sets.
         if implicit:
@@ -619,7 +645,10 @@ class DialogService:
                 "destination_revision": destination_revision,
                 "token": token,
             }
-            await self._event(storage, owner, target, update_id, "clarification_requested", common)
+            await self._event(
+                storage, owner, target, update_id, "clarification_requested", common,
+                message_day=day,
+            )
             return _result(
                 "Остальные подходы выполнены как в прошлый раз? Подтвердите повтор, и я внесу указанное изменение.",
                 [
@@ -1036,6 +1065,7 @@ class DialogService:
                     "revision": restored["revision"],
                     "input_type": origin,
                 },
+                message_day=day,
             )
             state.pop("draft", None)
             state.pop("edit", None)
@@ -1140,6 +1170,7 @@ class DialogService:
                     "copied": True,
                     "input_type": origin,
                 },
+                message_day=day,
             )
             state.pop("draft", None)
             state.pop("edit", None)
