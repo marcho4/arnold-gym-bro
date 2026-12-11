@@ -20,6 +20,14 @@ from gym.analytics import WorkoutReader
 log = logging.getLogger(__name__)
 
 
+# Plain-text answers that resolve a pending confirmation without a model call.
+CONFIRM_REPLIES = {
+    "confirm_repeat": {"да", "да, повторить", "подтверждаю", "нет", "отмена"},
+    "confirm_delete": {"да", "да, удалить", "удалить", "подтверждаю", "нет", "отмена"},
+}
+CANCEL_REPLIES = {"нет", "отмена"}
+
+
 def _normal(value: str) -> str:
     return " ".join(value.casefold().split())
 
@@ -167,14 +175,8 @@ class DialogService:
                 pending_yesterday = rollover and (
                     before["state"].get("draft") or before["state"].get("edit")
                 )
-                confirmation_reply = state.get("draft", {}).get(
-                    "kind"
-                ) == "confirm_repeat" and _normal(raw) in (
-                    "да",
-                    "да, повторить",
-                    "подтверждаю",
-                    "нет",
-                    "отмена",
+                confirmation_reply = _normal(raw) in CONFIRM_REPLIES.get(
+                    state.get("draft", {}).get("kind"), ()
                 )
                 exact_repeat = (
                     input_type != "button"
@@ -360,14 +362,21 @@ class DialogService:
         if normal in ("/history", "мои тренажёры"):
             return self._stations(cards, day)
         draft = state.get("draft") or {}
-        if draft.get("kind") == "confirm_repeat" and normal in (
-            "да",
-            "да, повторить",
-            "подтверждаю",
-            "нет",
-            "отмена",
-        ):
-            if normal in ("нет", "отмена"):
+        if draft.get("kind") == "confirm_delete" and normal in CONFIRM_REPLIES["confirm_delete"]:
+            if normal in CANCEL_REPLIES:
+                state.pop("draft", None)
+                return await self._fresh(domain, owner, day, state, "Удаление отменено.")
+            source = await domain.get_entry(owner, draft["entry_id"])
+            if not source:
+                state.pop("draft", None)
+                return await self._fresh(domain, owner, day, state, "Запись уже удалена или изменилась.")
+            data = _cb(day, "z", {"id": draft["entry_id"], "revision": draft["revision"]})
+            return await self._callback(
+                storage, domain, update_id, owner, day, f"{data}:{draft['token']}",
+                state, cards, origin=input_type,
+            )
+        if draft.get("kind") == "confirm_repeat" and normal in CONFIRM_REPLIES["confirm_repeat"]:
+            if normal in CANCEL_REPLIES:
                 state.pop("draft", None)
                 return await self._fresh(domain, owner, day, state, "Повтор отменён.")
             source = await domain.get_entry(owner, draft["source_id"])
@@ -387,6 +396,15 @@ class DialogService:
         )
 
     async def _commands(self, storage, domain, update_id, owner, day, raw, state, cards, commands, common):
+        if any(item["action"] == "delete" for item in commands):
+            if len(commands) != 1:
+                return _result(
+                    "Удаляю по одной записи за раз. Напишите отдельно, что удалить, "
+                    "например: «удали жим за вчера»."
+                )
+            return await self._plan_delete(
+                storage, domain, update_id, owner, day, raw, state, cards, commands[0], common
+            )
         draft = state.get("draft", {})
         before, after = draft.get("siblings", [[], []])
         # A history request can interrupt a draft. A bare station name can complete it.
@@ -760,6 +778,90 @@ class DialogService:
         )
         return Mutation(prepared, kwargs)
 
+    async def _plan_delete(self, storage, domain, update_id, owner, day, raw, state, cards, command, common):
+        """Deletion is never immediate: it shows the exact target and asks to confirm."""
+        # A delete request interrupts any unfinished input.
+        state.pop("draft", None)
+        state.pop("edit", None)
+        target = _training_day(command.get("training_date"), day)
+        if target != day:
+            cards = await domain.dialog_cards(owner, target)
+        name = command.get("station") or state.get("current_station")
+        candidates = self._candidates(command.get("station"), cards)
+        if len(candidates) > 1:
+            command["training_date"] = target.isoformat()
+            token = secrets.token_hex(4)
+            state["draft"] = {
+                "command": command,
+                "text": raw,
+                "kind": "station",
+                "token": token,
+                "candidates": [c["id"] for c in candidates[:8]],
+            }
+            await self._event(
+                storage, owner, target, update_id, "clarification_requested", common,
+                message_day=day,
+            )
+            return _result(
+                "Запись какого тренажёра удалить?",
+                [[_button(c["station"], _cb(day, "c", c) + ":" + token)] for c in candidates[:8]],
+            )
+        if candidates:
+            name = candidates[0]["station"]
+        if not name:
+            return _result("Уточните, что удалить, например: «удали жим за вчера».")
+        card = next(
+            (
+                c for c in cards
+                if _normal(c["station"]) == _normal(name) and c["date"] == target.isoformat()
+            ),
+            None,
+        )
+        if card is None:
+            return _result(f"За {target.isoformat()} нет записи «{' '.join(name.split())}».")
+        state["current_station"] = card["station"]
+        positions = []
+        for item in command.get("sets") or []:
+            position = item.get("position")
+            if position == -1:
+                position = len(card["sets"])
+            if type(position) is not int or not 1 <= position <= len(card["sets"]):
+                return await self._station_view(
+                    domain, owner, card["station"], cards, day, state,
+                    "Не нашёл такой подход. Укажите номер подхода из карточки.",
+                    target_day=target,
+                )
+            if position not in positions:
+                positions.append(position)
+        if len(positions) == len(card["sets"]):
+            positions = []
+        token = secrets.token_hex(4)
+        state["draft"] = {
+            "kind": "confirm_delete",
+            "entry_id": card["id"],
+            "revision": card["revision"],
+            "positions": sorted(positions),
+            "training_date": target.isoformat(),
+            "token": token,
+        }
+        await self._event(
+            storage, owner, target, update_id, "clarification_requested", common,
+            message_day=day,
+        )
+        question = (
+            "Удалить подход" + ("ы" if len(positions) > 1 else "") + " "
+            + ", ".join(f"№{p}" for p in sorted(positions)) + "?"
+            if positions
+            else "Удалить эту запись целиком?"
+        )
+        return _result(
+            f"{_format_card(card, card['date'])}\n\n{question}",
+            [
+                [_button("Да, удалить", _cb(day, "z", card) + ":" + token)],
+                [_button("Отменить", _cb(day, "x") + ":" + token)],
+            ],
+        )
+
     def _incomplete(self, item, action):
         if action == "edit":
             return False
@@ -960,7 +1062,7 @@ class DialogService:
                 domain, owner, day, state, "Кнопка недоступна. Откройте запись заново."
             )
         card = next((c for c in cards if c["id"] == card_id), None) or await domain.get_entry(
-            owner, card_id
+            owner, card_id, include_deleted=op == "u"
         )
         if not card:
             return await self._fresh(
@@ -1090,6 +1192,44 @@ class DialogService:
                 domain, owner, card["station"], await domain.dialog_cards(owner, target),
                 day, state, "Последнее изменение отменено.", target_day=target,
             )
+        if op == "z":
+            draft = state.get("draft") or {}
+            if (
+                draft.get("kind") != "confirm_delete"
+                or draft.get("entry_id") != card_id
+                or draft.get("revision") != revision
+                or len(parts) < 6
+                or parts[5] != draft.get("token")
+            ):
+                return await self._fresh(
+                    domain, owner, day, state, "Подтверждение устарело. Показываю актуальные данные."
+                )
+            target = date.fromisoformat(card["date"])
+            deleted = await domain.delete(
+                owner, card_id, draft.get("positions") or None, expected_revision=revision
+            )
+            await self._event(
+                storage, owner, target, update_id, "entry_deleted",
+                {
+                    "station_id": card["station_id"],
+                    "entry_id": card_id,
+                    "revision": deleted["revision"],
+                    "set_count": len(card["sets"]) - len(deleted["sets"]),
+                    "whole_entry": deleted["deleted"],
+                    "input_type": origin,
+                },
+                message_day=day,
+            )
+            state.pop("draft", None)
+            state["current_station"] = card["station"]
+            view = await self._station_view(
+                domain, owner, card["station"], await domain.dialog_cards(owner, target),
+                day, state, "Запись удалена." if deleted["deleted"] else "Подходы удалены.",
+                target_day=target,
+            )
+            if deleted["deleted"]:
+                view["buttons"].insert(0, [_button("Восстановить", _cb(day, "u", deleted))])
+            return view
         if op in ("r", "y"):
             target = _training_day(_pending_date(state) if op == "y" else None, day)
             if target != day:

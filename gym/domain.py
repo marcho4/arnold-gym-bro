@@ -11,7 +11,7 @@ import math
 from datetime import date
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gym.db import ConflictError, Entry, EntryRevision, Station, Storage, utcnow
@@ -399,6 +399,59 @@ class DomainService:
         await self.session.flush()
         return result
 
+    async def delete(
+        self,
+        user_id: int,
+        entry_id: int,
+        positions: list[int] | None = None,
+        expected_revision: int | None = None,
+    ) -> dict[str, Any]:
+        """Soft-delete a whole entry, or only the given set positions (renumbered after).
+
+        Removing every set of an entry without notes deletes the entry itself.
+        The revision is recorded, so the ordinary undo restores it.
+        """
+        await self.storage.lock_owner(user_id)
+        row = (
+            await self.session.execute(
+                select(Entry, Station)
+                .join(Station, Entry.station_id == Station.id)
+                .where(Entry.user_id == user_id, Station.user_id == user_id, Entry.id == entry_id)
+                .execution_options(populate_existing=True)
+            )
+        ).first()
+        if row is None or row[0].deleted_at is not None:
+            raise DomainError("not_found", "Запись для удаления не найдена.")
+        entry, station = row
+        self._check_revision(entry, expected_revision)
+        before = self._card(entry, station)
+        if positions:
+            if any(
+                type(p) is not int or not 1 <= p <= len(entry.sets) for p in positions
+            ) or len(set(positions)) != len(positions):
+                raise DomainError("invalid_patch", "Укажите существующие номера подходов.")
+            kept = [s for i, s in enumerate(entry.sets, 1) if i not in positions]
+            entry.sets = [{**copy.deepcopy(s), "position": i} for i, s in enumerate(kept, 1)]
+        if not positions or not entry.sets and not entry.session_note and not entry.next_time:
+            entry.sets, entry.session_note, entry.next_time = [], None, None
+            entry.deleted_at = utcnow()
+        entry.revision += 1
+        entry.updated_at = utcnow()
+        await self.session.flush()
+        result = self._card(entry, station)
+        self.session.add(
+            EntryRevision(
+                entry_id=entry.id,
+                user_id=user_id,
+                revision=entry.revision,
+                operation="delete",
+                before_snapshot=before,
+                after_snapshot=result,
+            )
+        )
+        await self.session.flush()
+        return result
+
     async def undo_available(self, user_id: int, entry_id: int, expected_revision: int) -> bool:
         query = (
             select(EntryRevision.id)
@@ -409,7 +462,8 @@ class DomainService:
                 Entry.id == entry_id,
                 Entry.revision == expected_revision,
                 EntryRevision.revision == Entry.revision,
-                Entry.deleted_at.is_(None),
+                # A deleted entry can be restored only from its own delete revision.
+                or_(Entry.deleted_at.is_(None), EntryRevision.operation == "delete"),
                 EntryRevision.operation != "undo",
                 EntryRevision.undone_at.is_(None),
             )

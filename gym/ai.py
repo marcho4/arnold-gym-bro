@@ -63,7 +63,7 @@ class WorkoutSet(BaseModel):
 class WorkoutCommand(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    action: Literal["append", "repeat", "edit", "show", "clarify", "analyze"]
+    action: Literal["append", "repeat", "edit", "delete", "show", "clarify", "analyze"]
     training_date: date | None
     station: str | None
     sets: list[WorkoutSet]

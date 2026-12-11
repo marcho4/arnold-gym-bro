@@ -160,7 +160,7 @@ def test_valid_positions_and_nullable_set_fields(position):
     [
         {key: value for key, value in command().items() if key != "question"},
         command(extra="forbidden"),
-        command(action="delete"),
+        command(action="purge"),
         command(sets=None),
         command(sets=[{"kg": 50, "reps": 10}]),
         command(station=123),

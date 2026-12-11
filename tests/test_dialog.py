@@ -342,3 +342,49 @@ async def test_backdated_events_keep_the_message_day_for_the_pilot_report(chat):
     assert saved.event_type == "entry_saved"
     assert saved.properties["training_date"] == D1.isoformat()
     assert saved.properties["message_date"] == D2.isoformat()
+
+
+def pos(position):
+    return {"position": position, "kg": None, "reps": None, "load_kind": None, "rir": None, "note": None}
+
+
+async def test_delete_whole_entry_needs_confirmation_and_can_be_restored(chat):
+    await chat.send("жим", command(sets=[full(), full(70, 8)]))
+    asked = await chat.send("удали жим у окна", command("delete"))
+    assert "Удалить эту запись целиком?" in asked["text"]
+    assert len(await chat.cards()) == 1
+    count = len(chat.calls)
+    deleted = await chat.send("да")
+    assert len(chat.calls) == count
+    assert "Запись удалена." in deleted["text"]
+    assert await chat.cards() == []
+    restored = await chat.click(button(deleted, "Восстановить"))
+    assert "Последнее изменение отменено." in restored["text"]
+    assert [s["reps"] for s in (await chat.cards())[0]["sets"]] == [12, 8]
+
+
+async def test_delete_sets_renumbers_and_cancel_or_stale_button_keeps_data(chat):
+    await chat.send("жим", command(sets=[full(), full(70, 10), full(70, 8)]))
+    first = await chat.send("удали последний подход", command("delete", sets=[pos(-1)]))
+    assert "Удалить подход №3?" in first["text"]
+    assert "Удаление отменено." in (await chat.send("нет"))["text"]
+    stale = await chat.click(button(first, "Да, удалить"))
+    assert "устарело" in stale["text"]
+    assert len((await chat.cards())[0]["sets"]) == 3
+    second = await chat.send("удали второй подход", command("delete", sets=[pos(2)]))
+    done = await chat.click(button(second, "Да, удалить"))
+    assert "Подходы удалены." in done["text"]
+    sets = (await chat.cards())[0]["sets"]
+    assert [(s["position"], s["reps"]) for s in sets] == [(1, 12), (2, 8)]
+    await chat.click(button(done, "Отменить последнее изменение"))
+    assert [s["reps"] for s in (await chat.cards())[0]["sets"]] == [12, 10, 8]
+
+
+async def test_delete_missing_entry_or_batch_never_writes(chat):
+    await chat.send("жим", command(sets=[full()]))
+    yesterday = (D1 - timedelta(days=1)).isoformat()
+    missing = await chat.send("удали жим за вчера", command("delete", training_date=yesterday))
+    assert "нет записи" in missing["text"]
+    batch = await chat.send("удали всё", {"commands": [command("delete"), command("delete", "Тяга")]})
+    assert "по одной записи" in batch["text"]
+    assert len(await chat.cards()) == 1
