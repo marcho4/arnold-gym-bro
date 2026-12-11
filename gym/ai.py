@@ -326,7 +326,7 @@ class AI:
     async def _convert(self, source: Path, target: Path) -> None:
         try:
             process = await asyncio.create_subprocess_exec(
-                getattr(self.settings, "ffmpeg_bin", "ffmpeg"),
+                "ffmpeg",
                 "-nostdin",
                 "-hide_banner",
                 "-loglevel",

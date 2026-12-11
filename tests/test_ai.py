@@ -59,7 +59,6 @@ def settings():
         stt_base_url="https://stt.test/v1/",
         stt_api_key="stt-secret",
         stt_model="test/transcribe",
-        ffmpeg_bin="ffmpeg",
     )
 
 

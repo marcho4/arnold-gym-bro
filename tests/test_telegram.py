@@ -9,14 +9,14 @@ import pytest
 from sqlalchemy import text
 
 from gym.ai import MAX_VOICE_BYTES
-from gym.bot import send_result
+from gym.telegram.replies import ResultSender
 from wire import COPY, EDIT, FIRST, command, item
 
 
 @pytest.mark.parametrize("ending", ["\n", "\n\n", " \n"])
 async def test_long_reply_with_trailing_note_whitespace_keeps_buttons(ending):
     message = SimpleNamespace(answer=AsyncMock())
-    await send_result(
+    await ResultSender().send(
         message,
         {
             "text": "а" * 2000 + ending,

@@ -18,15 +18,9 @@ class AllowedUser(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-ADMIN_COMMANDS = {"/allow", "/deny", "/users"}
-
-DENIED = (
-    "Это закрытый бот. Ваш Telegram ID: {id}\n"
-    "Отправьте его администратору, чтобы получить доступ."
-)
-
-
 class Access:
+    """Who may use the bot: admins from settings plus friends stored in PostgreSQL."""
+
     def __init__(self, sessions, admins: frozenset[int]):
         self.sessions = sessions
         self.admins = frozenset(admins)
@@ -35,62 +29,29 @@ class Access:
         return user_id in self.admins
 
     async def is_allowed(self, user_id: int) -> bool:
-        if user_id in self.admins:
+        if self.is_admin(user_id):
             return True
         async with self.sessions() as session:
             return await session.get(AllowedUser, user_id) is not None
 
-    async def handle_command(self, admin: int, text: str) -> str | None:
-        """Return a reply for an admin command, or None if the text is not one."""
-        parts = text.split()
-        if not parts:
-            return None
-        name = parts[0].split("@", 1)[0].lower()
-        if name not in ADMIN_COMMANDS:
-            return None
-        if not self.is_admin(admin):
-            return "Эта команда доступна только администратору."
-        if name == "/users":
-            return await self._list()
-        if len(parts) != 2 or not parts[1].lstrip("-").isdigit():
-            return f"Использование: {name} <Telegram ID>, например {name} 123456789"
-        target = int(parts[1])
-        if target <= 0:
-            return "Telegram ID пользователя — положительное число."
-        if name == "/allow":
-            return await self._allow(admin, target)
-        return await self._deny(target)
-
-    async def _allow(self, admin: int, target: int) -> str:
-        if target in self.admins:
-            return f"{target} — администратор, доступ уже есть."
+    async def allow(self, user_id: int, added_by: int) -> bool:
+        """Add a friend. False if they were already on the list."""
         async with self.sessions() as session, session.begin():
             result = await session.execute(
                 pg_insert(AllowedUser)
-                .values(user_id=target, added_by=admin, created_at=utcnow())
+                .values(user_id=user_id, added_by=added_by, created_at=utcnow())
                 .on_conflict_do_nothing(index_elements=["user_id"])
             )
-        if result.rowcount == 0:
-            return f"У {target} уже есть доступ."
-        return f"Готово: {target} может пользоваться ботом."
+        return result.rowcount > 0
 
-    async def _deny(self, target: int) -> str:
-        if target in self.admins:
-            return f"{target} — администратор. Уберите его из ADMIN_IDS в .env."
+    async def deny(self, user_id: int) -> bool:
+        """Remove a friend. False if they were not on the list."""
         async with self.sessions() as session, session.begin():
-            result = await session.execute(
-                delete(AllowedUser).where(AllowedUser.user_id == target)
-            )
-        if result.rowcount == 0:
-            return f"{target} не было в списке."
-        return f"Доступ для {target} закрыт. Записи дневника сохранены."
+            result = await session.execute(delete(AllowedUser).where(AllowedUser.user_id == user_id))
+        return result.rowcount > 0
 
-    async def _list(self) -> str:
+    async def friends(self) -> list[int]:
         async with self.sessions() as session:
-            rows = list(
-                await session.scalars(select(AllowedUser).order_by(AllowedUser.created_at))
+            return list(
+                await session.scalars(select(AllowedUser.user_id).order_by(AllowedUser.created_at))
             )
-        lines = ["Администраторы:", *(f"• {a}" for a in sorted(self.admins))]
-        lines.append("Друзья:" if rows else "Друзей пока нет. Добавьте: /allow <Telegram ID>")
-        lines += [f"• {row.user_id}" for row in rows]
-        return "\n".join(lines)

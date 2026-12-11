@@ -18,10 +18,10 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from gym.access import Access
 from gym.ai import AI
-from gym.bot import dispatcher
 from gym.config import Settings, database_url
 from gym.db import Event
 from gym.dialog import DialogService
+from gym.telegram import build_dispatcher
 from gym.domain import DomainService
 
 FIRST = "Жим у окна. 60 на 12, потом 70 на 10 и на 8. Последний тяжёлый, один в запасе. В следующий раз хочу девять"
@@ -118,7 +118,7 @@ class Conversation:
 
     def restart(self):
         service = DialogService(self.sessions, self.ai)
-        self.dp = dispatcher(
+        self.dp = build_dispatcher(
             service, self.ai, ZoneInfo("Europe/Moscow"), self.access, lambda: self.now
         )
 
