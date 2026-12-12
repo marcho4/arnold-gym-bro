@@ -24,7 +24,7 @@ class SetModel(_Model):
 
 
 class OperationModel(_Model):
-    action: Literal["add", "update", "delete", "repeat", "show", "undo"]
+    action: Literal["add", "update", "delete", "repeat", "show", "day", "undo"]
     exercise: str | None
     date: str | None = Field(description="YYYY-MM-DD; null = today or the focus date")
     sets: list[SetModel]

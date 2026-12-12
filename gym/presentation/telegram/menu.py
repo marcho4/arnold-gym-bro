@@ -12,6 +12,8 @@ log = logging.getLogger(__name__)
 
 USER_COMMANDS = [
     BotCommand(command="today", description="Тренировка за сегодня"),
+    BotCommand(command="yesterday", description="Тренировка за вчера"),
+    BotCommand(command="days", description="Тренировки по дням"),
     BotCommand(command="exercises", description="Мои упражнения и история"),
     BotCommand(command="undo", description="Отменить последнее изменение"),
     BotCommand(command="cancel", description="Сбросить незаконченный ввод"),

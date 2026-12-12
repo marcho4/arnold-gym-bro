@@ -17,18 +17,21 @@ from ..domain.errors import DomainError
 from ..domain.workout import Entry, Operation as Op
 from .coach import CoachService
 from .commands import Action, EntryBrief, Interpretation, InterpretContext, Operation, PendingBrief
-from .journal import Change, JournalService, NeedExercise, NeedFocus
+from .journal import Change, JournalService, NeedExercise, NeedFocus, ShownDay
 from .ports import CoachError, Interpreter, InterpreterError, UnitOfWork, UnitOfWorkFactory
 from .state import ChatState, Focus, Pending
 from .views import (
     CancelPending,
     CardView,
     ChooseOption,
+    DayItem,
+    DaysView,
     EntryView,
     ExerciseItem,
     ExercisesView,
     HelpView,
     HistoryView,
+    ListDays,
     ListExercises,
     MessageView,
     OpenDay,
@@ -47,6 +50,8 @@ log = logging.getLogger(__name__)
 
 EXERCISES_PAGE = 8
 HISTORY_PAGE = 5
+DAYS_PAGE = 7
+RECENT_DAYS = 10
 MAX_OPTIONS = 6
 MAX_PENDING_MESSAGES = 5
 MAX_EXERCISE_NAMES = 300
@@ -115,6 +120,9 @@ class ChatService:
             views: list[View] = []
             if saved.get("failure"):
                 views.append(MessageView(saved["failure"], live=True))
+            elif saved.get("day"):
+                day = date.fromisoformat(saved["day"])
+                views.append(await self._card(uow, user_id, today, None, day=day))
             elif saved.get("journal", True):
                 state = (await uow.chat.get(user_id)).for_day(today)
                 views.append(await self._card(uow, user_id, today, state.focus))
@@ -156,11 +164,15 @@ class ChatService:
         if isinstance(action, ListExercises):
             async with self.uow(read_only=True) as uow:
                 return Outcome((await self._exercises(uow, user_id, today, action.offset),))
+        if isinstance(action, ListDays):
+            async with self.uow(read_only=True) as uow:
+                return Outcome((await self._days(uow, user_id, today, action.offset),))
         if isinstance(action, (OpenDay, Refresh)):
             async with self.uow(read_only=True) as uow:
                 state = (await uow.chat.get(user_id)).for_day(today)
                 if isinstance(action, OpenDay):
-                    card = await self._card(uow, user_id, today, None, day=action.date or today)
+                    day = min(action.date or today, today)
+                    card = await self._card(uow, user_id, today, None, day=day)
                 else:
                     card = await self._card(uow, user_id, today, state.focus, warning=STALE_BUTTON)
                 return Outcome((card,))
@@ -232,7 +244,11 @@ class ChatService:
                     views.append(view)
                     state.coach_spoke_last = False
                     await uow.chat.save(user_id, state)
-                    await uow.updates.put(update_id, user_id, {"journal": True})
+                    record: dict[str, Any] = {"journal": True}
+                    asked_day = any(o.action is Action.DAY for o in understood.operations)
+                    if asked_day and isinstance(view, CardView) and view.exercise is None:
+                        record["day"] = view.date.isoformat()  # a replay shows the same day
+                    await uow.updates.put(update_id, user_id, record)
             except _Replayed:
                 return await self.replay(update_id, user_id, today) or Outcome(())
         if understood.coach:
@@ -307,16 +323,23 @@ class ChatService:
             return card, False
         state.pending = None
         changes = [result for result in results if isinstance(result, Change)]
+        shown_day = None
         for result in results:
             if isinstance(result, Change):
                 await self._change_event(uow, update_id, user_id, today, result, source)
                 state.focus = Focus(result.entry.exercise.id, result.entry.date, today)
+            elif isinstance(result, ShownDay):
+                # Looking at another day keeps the exercise in focus for the next set.
+                await self._event(uow, user_id, "day_requested", update_id, result.date, today,
+                                  input_type=source)
+                shown_day = result.date
             else:
                 await self._event(uow, user_id, "history_requested", update_id, today, today,
                                   station_id=result.exercise.id, input_type=source)
                 state.focus = Focus(result.exercise.id, result.date, today)
         card = await self._card(
-            uow, user_id, today, state.focus,
+            uow, user_id, today, None if shown_day else state.focus,
+            day=shown_day,
             notices=[change.notice for change in changes],
             touched={change.entry.id for change in changes},
             transcript=transcript,
@@ -443,6 +466,7 @@ class ChatService:
             entry for entry in await uow.journal.day_entries(user_id, today)
             if focus_entry is None or entry.id != focus_entry.id
         ]
+        training_days = await uow.journal.training_days(user_id, limit=RECENT_DAYS)
         coach_reply = None
         if state.coach_spoke_last:
             memory = await uow.coach.get(user_id)
@@ -459,6 +483,7 @@ class ChatService:
             pending=PendingBrief(tuple(state.pending.messages), state.pending.question)
             if state.pending else None,
             coach_reply=coach_reply,
+            training_days=tuple(training_days),
         )
 
     async def _card(
@@ -483,6 +508,11 @@ class ChatService:
         )
         latest = await self.journal.latest_undoable(uow, user_id)
         visible = {e.id for e in entries} | set(touched)
+        earlier = later = None
+        if exercise is None:
+            earlier, later = await uow.journal.adjacent_days(user_id, day)
+            if later is None and day < today:
+                later = today  # the way back to the working day
         return CardView(
             date=day,
             today=today,
@@ -498,6 +528,30 @@ class ChatService:
                 exercise and previous and day == today and (entry is None or not entry.sets)
             ),
             transcript=transcript,
+            earlier=earlier,
+            later=later,
+        )
+
+    async def _days(self, uow, user_id, today, offset: int) -> DaysView:
+        offset = max(0, offset)
+        days = await uow.journal.training_days(user_id, limit=DAYS_PAGE + 1, offset=offset)
+        shown = days[:DAYS_PAGE]
+        by_day: dict[date, list[Entry]] = {}
+        for entry in await uow.journal.entries_on(user_id, shown):
+            by_day.setdefault(entry.date, []).append(entry)
+        return DaysView(
+            today=today,
+            items=tuple(
+                DayItem(
+                    date=day,
+                    exercises=tuple(entry.exercise.name for entry in by_day.get(day, ())),
+                    set_count=sum(len(entry.sets) for entry in by_day.get(day, ())),
+                )
+                for day in shown
+            ),
+            offset=offset,
+            page_size=DAYS_PAGE,
+            has_more=len(days) > DAYS_PAGE,
         )
 
     async def _exercises(self, uow, user_id, today, offset: int, notice: str | None = None):

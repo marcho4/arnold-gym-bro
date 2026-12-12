@@ -14,8 +14,10 @@ from html import escape
 from aiogram.filters.callback_data import CallbackData
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from ...application.journal import SETS, plural
 from ...application.views import (
     CardView,
+    DaysView,
     EntryView,
     ExercisesView,
     HelpView,
@@ -27,6 +29,8 @@ from ...application.views import (
 from ...domain.workout import LoadKind, WorkoutSet
 from .callbacks import (
     CancelData,
+    DayData,
+    DaysData,
     ExerciseData,
     HistoryData,
     ListData,
@@ -40,7 +44,10 @@ MAX_TEXT = 4000
 MONTHS = ("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
 WEEKDAYS = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
 SET_NOTE = 120
+DAY_NOTE = 160
 LONG_NOTE = 300
+DAY_BUTTONS = 8
+EXERCISES = ("упражнение", "упражнения", "упражнений")
 
 HELP = """<b>Арнольд — дневник тренировок и тренер</b>
 
@@ -51,6 +58,7 @@ HELP = """<b>Арнольд — дневник тренировок и трен�
 • «Удали последний подход», «отмени» — уберу
 • «Как в прошлый раз» — повторю прошлую тренировку
 • «Вчера присед 100 на 5» — запишу задним числом
+• «Что я делал вчера?», «покажи прошлую тренировку» — покажу день целиком
 
 Тренеру — обычным вопросом: «как растёт мой жим?», «составь программу на 3 дня».
 
@@ -58,6 +66,8 @@ HELP = """<b>Арнольд — дневник тренировок и трен�
 
 Команды — в меню слева от поля ввода:
 /today — тренировка за сегодня
+/yesterday — тренировка за вчера
+/days — тренировки по дням
 /exercises — упражнения и история
 /undo — отменить последнее изменение
 /cancel — сбросить незаконченный ввод
@@ -102,6 +112,19 @@ def day_label(day: date, today: date) -> str:
     if day == today - timedelta(days=1):
         return f"Вчера · {text}"
     return text.capitalize()
+
+
+def day_button(day: date, today: date) -> str:
+    """A short day name for buttons: «Сегодня», «Вчера», «Пн, 8 дек»."""
+    if day == today:
+        return "Сегодня"
+    if day == today - timedelta(days=1):
+        return "Вчера"
+    return f"{WEEKDAYS[day.weekday()]}, {short_date(day, today)}".capitalize()
+
+
+def _pairs(buttons: list[tuple[str, CallbackData]]) -> list[list[tuple[str, CallbackData]]]:
+    return [buttons[index: index + 2] for index in range(0, len(buttons), 2)]
 
 
 def set_line(position: int, item: WorkoutSet) -> str:
@@ -154,53 +177,128 @@ def _fit(text: str) -> Rendered | None:
     )
 
 
-def card(view: CardView) -> Rendered:
+def _head(view: CardView) -> list[str]:
     lines = [f"✅ {escape(notice)}" for notice in view.notices]
     if view.warning:
         lines.append(f"⚠️ {escape(view.warning)}")
     if lines:
         lines.append("")
     lines.append(f"<b>{day_label(view.date, view.today)}</b>")
-    rows: list[list[tuple[str, CallbackData]]] = []
-    if view.exercise is not None:
-        lines += ["", f"🏋️ <b>{escape(view.exercise)}</b>"]
-        entry = view.entry
-        if entry is not None:
-            lines += _entry_lines(entry)
-        if entry is None or not entry.sets:
-            lines.append(
-                "Подходов пока нет. Скажите, например: «60 на 12»."
-                if view.date == view.today else "Подходов нет."
-            )
-        if view.previous:
-            lines.append(
-                f"<i>Прошлый раз, {short_date(view.previous.date, view.today)}: "
-                f"{escape(compact(view.previous.sets))}</i>"
-            )
-            if view.previous.plan and (entry is None or not entry.sets):
-                lines.append(f"<i>🎯 План: {escape(_clip(view.previous.plan, LONG_NOTE))}</i>")
+    return lines
+
+
+def _transcript(view: CardView) -> list[str]:
+    if not view.transcript:
+        return []
+    return ["", f"🎙 <i>«{escape(_clip(view.transcript, LONG_NOTE))}»</i>"]
+
+
+def card(view: CardView) -> Rendered:
+    """The exercise in focus with the rest of its day, or the whole day without a focus."""
+    if view.exercise is None:
+        return day_card(view)
+    lines = _head(view)
+    lines += ["", f"🏋️ <b>{escape(view.exercise)}</b>"]
+    entry = view.entry
+    if entry is not None:
+        lines += _entry_lines(entry)
+    if entry is None or not entry.sets:
+        lines.append(
+            "Подходов пока нет. Скажите, например: «60 на 12»."
+            if view.date == view.today else "Подходов нет."
+        )
+    if view.previous:
+        lines.append(
+            f"<i>Прошлый раз, {short_date(view.previous.date, view.today)}: "
+            f"{escape(compact(view.previous.sets))}</i>"
+        )
+        if view.previous.plan and (entry is None or not entry.sets):
+            lines.append(f"<i>🎯 План: {escape(_clip(view.previous.plan, LONG_NOTE))}</i>")
     if view.others:
-        lines += ["", "Ещё в этот день:" if view.exercise else "Упражнения:"]
+        lines += ["", "Ещё в этот день:"]
         lines += [f"• {escape(e.exercise)}: {escape(compact(e.sets))}" for e in view.others]
-    elif view.exercise is None:
-        lines += ["", "Записей нет. Продиктуйте упражнение и подходы: «жим лёжа 60 на 12»."]
-    if view.transcript:
-        lines += ["", f"🎙 <i>«{escape(_clip(view.transcript, LONG_NOTE))}»</i>"]
+    lines += _transcript(view)
     actions: list[tuple[str, CallbackData]] = []
     if view.undo_revision:
         actions.append(("↩️ Отменить", UndoData(rev=view.undo_revision)))
     if view.can_repeat and view.exercise_id is not None:
         actions.append(("🔁 Как в прошлый раз", RepeatData(ex=view.exercise_id)))
-    rows.append(actions)
-    if view.exercise is None:
-        rows += [
-            [(e.exercise, ExerciseData(ex=e.exercise_id, day=day_code(view.date)))]
-            for e in view.others[:8]
+    rows = [actions, [
+        ("📖 История", HistoryData(ex=view.exercise_id, off=0)),
+        ("📅 День", DayData(day=day_code(view.date))),
+        ("📋 Упражнения", ListData(off=0)),
+    ]]
+    text = "\n".join(lines)
+    return _fit(text) or Rendered(text, _keyboard(rows))
+
+
+def day_card(view: CardView) -> Rendered:
+    """A training day: every exercise with its sets, and steps to the days around it."""
+    lines = _head(view)
+    entries = view.others
+    if entries:
+        sets = sum(len(entry.sets) for entry in entries)
+        lines.append(plural(len(entries), EXERCISES) + (f" · {plural(sets, SETS)}" if sets else ""))
+        for entry in entries:
+            lines += ["", f"<b>{escape(entry.exercise)}</b>"]
+            if entry.sets:
+                lines.append(escape(compact(entry.sets)))
+            if entry.session_note:
+                lines.append(f"💬 {escape(_clip(entry.session_note, DAY_NOTE))}")
+            if entry.plan:
+                lines.append(f"🎯 План: {escape(_clip(entry.plan, DAY_NOTE))}")
+    elif view.date == view.today:
+        lines += ["", "Записей нет. Продиктуйте упражнение и подходы: «жим лёжа 60 на 12»."]
+    else:
+        lines += ["", "В этот день тренировок не записано."]
+    lines += _transcript(view)
+    rows: list[list[tuple[str, CallbackData]]] = []
+    if view.undo_revision:
+        rows.append([("↩️ Отменить", UndoData(rev=view.undo_revision))])
+    rows += _pairs([
+        (entry.exercise, ExerciseData(ex=entry.exercise_id, day=day_code(view.date)))
+        for entry in entries[:DAY_BUTTONS]
+    ])
+    steps = []
+    if view.earlier:
+        steps.append((f"← {day_button(view.earlier, view.today)}",
+                      DayData(day=day_code(view.earlier))))
+    if view.later:
+        steps.append((f"{day_button(view.later, view.today)} →",
+                      DayData(day=day_code(view.later))))
+    rows.append(steps)
+    rows.append([("📅 Тренировки", DaysData(off=0)), ("📋 Упражнения", ListData(off=0))])
+    text = "\n".join(lines)
+    return _fit(text) or Rendered(text, _keyboard(rows))
+
+
+def days(view: DaysView) -> Rendered:
+    today = view.today
+    if not view.items and not view.offset:
+        return Rendered(
+            "Пока нет ни одной тренировки. Продиктуйте упражнение и подходы: «жим лёжа 60 на 12»."
+        )
+    lines = ["<b>📅 Тренировки по дням</b>"]
+    if not view.items:
+        lines += ["", "Раньше записей нет."]
+    for item in view.items:
+        count = plural(len(item.exercises), EXERCISES)
+        if item.set_count:
+            count += f", {plural(item.set_count, SETS)}"
+        lines += [
+            "",
+            f"<b>{day_label(item.date, today)}</b> · {count}",
+            escape(_clip(", ".join(item.exercises), LONG_NOTE)),
         ]
-    navigation = [("📋 Упражнения", ListData(off=0))]
-    if view.exercise_id is not None:
-        navigation.insert(0, ("📖 История", HistoryData(ex=view.exercise_id, off=0)))
-    rows.append(navigation)
+    rows = _pairs([
+        (day_button(item.date, today), DayData(day=day_code(item.date))) for item in view.items
+    ])
+    navigation = []
+    if view.offset:
+        navigation.append(("← Новее", DaysData(off=max(0, view.offset - view.page_size))))
+    if view.has_more:
+        navigation.append(("Раньше →", DaysData(off=view.offset + view.page_size)))
+    rows += [navigation, [("📋 Упражнения", ListData(off=0))]]
     text = "\n".join(lines)
     return _fit(text) or Rendered(text, _keyboard(rows))
 
@@ -228,7 +326,7 @@ def exercises(view: ExercisesView) -> Rendered:
         navigation.append(("← Назад", ListData(off=max(0, view.offset - view.page_size))))
     if last < view.total:
         navigation.append(("Далее →", ListData(off=last)))
-    rows.append(navigation)
+    rows += [navigation, [("📅 Тренировки по дням", DaysData(off=0))]]
     return Rendered("\n".join(lines), _keyboard(rows))
 
 
@@ -268,6 +366,8 @@ def render(view: View) -> Rendered:
         return exercises(view)
     if isinstance(view, HistoryView):
         return history(view)
+    if isinstance(view, DaysView):
+        return days(view)
     if isinstance(view, QuestionView):
         return question(view)
     if isinstance(view, HelpView):

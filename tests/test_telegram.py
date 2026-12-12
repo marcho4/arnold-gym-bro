@@ -24,7 +24,9 @@ from gym.application.access import AccessService
 from gym.application.ports import CoachReply
 from gym.application.views import (
     ChooseOption,
+    ListDays,
     ListExercises,
+    OpenDay,
     OpenExercise,
     OpenHistory,
     Refresh,
@@ -35,6 +37,8 @@ from gym.domain.workout import LoadKind, WorkoutSet
 from gym.infrastructure.speech import HttpSpeechToText
 from gym.presentation.telegram import build_dispatcher
 from gym.presentation.telegram.callbacks import (
+    DayData,
+    DaysData,
     ExerciseData,
     HistoryData,
     OptionData,
@@ -45,7 +49,7 @@ from gym.presentation.telegram.callbacks import (
 from gym.presentation.telegram.handlers import FAILED, UNKNOWN_COMMAND, UNSUPPORTED, VOICE_FAILED
 from gym.presentation.telegram.menu import ADMIN_COMMANDS, USER_COMMANDS, publish_commands
 from gym.presentation.telegram.messenger import split
-from gym.presentation.telegram.render import compact, day_label, set_line
+from gym.presentation.telegram.render import compact, day_button, day_label, set_line
 from conftest import Harness, new_owner, op, s, said
 
 
@@ -167,7 +171,7 @@ async def test_a_message_gets_seen_typing_saved_and_one_card(tg):
     assert "✅ Жим лёжа: +2 подхода" in card.text
     assert "<b>Жим лёжа</b>" in card.text and "1. 60 кг × 12" in card.text
     assert "2. 70 кг × 10 · тяжело" in card.text and "Сегодня" in card.text
-    assert set(tg.buttons(card)) == {"↩️ Отменить", "📖 История", "📋 Упражнения"}
+    assert set(tg.buttons(card)) == {"↩️ Отменить", "📖 История", "📅 День", "📋 Упражнения"}
 
     tg.expect(said(op("add", None, s(70, 8))))
     calls = await tg.send("ещё 70 на 8")
@@ -243,13 +247,49 @@ async def test_commands_open_views_and_undo(tg):
     tg.expect(said(op("add", "Жим", s(60, 12))))
     await tg.send("жим")
     await tg.send("/today")
-    assert "Сегодня" in tg.wire.sent()[-1].text and "• Жим: 60×12" in tg.wire.sent()[-1].text
+    assert "Сегодня" in tg.wire.sent()[-1].text and "<b>Жим</b>\n60×12" in tg.wire.sent()[-1].text
     await tg.send("/exercises")
     assert "Мои упражнения" in tg.wire.sent()[-1].text
     await tg.send("/undo")
     assert "Отменено добавление" in tg.wire.sent()[-1].text
     await tg.send("/start")
     assert "Арнольд" in tg.wire.sent()[-1].text and "/today" in tg.wire.sent()[-1].text
+
+
+async def test_yesterday_and_days_list_show_workouts_by_date(tg):
+    tg.now -= timedelta(days=1)
+    tg.expect(said(op("add", "Жим лёжа", s(60, 12), s(70, 10)),
+                   op("add", "Тяга", s(45, 12), note="плечо")))
+    await tg.send("жим и тяга")
+    tg.now += timedelta(days=1)
+
+    await tg.send("/yesterday")
+    card = tg.wire.sent()[-1]
+    assert "<b>Вчера · пн, 9 мар</b>\n2 упражнения · 3 подхода" in card.text
+    assert "<b>Жим лёжа</b>\n60×12 · 70×10" in card.text and "💬 плечо" in card.text
+    buttons = tg.buttons(card)
+    assert set(buttons) == {
+        "↩️ Отменить", "Жим лёжа", "Тяга", "Сегодня →", "📅 Тренировки", "📋 Упражнения"
+    }, "the latest change was made on that day, so it can be undone from there"
+
+    calls = await tg.send(data=buttons["Сегодня →"], message_id=5001)
+    (edit,) = [c for c in calls if isinstance(c, EditMessageText)]
+    assert "Сегодня · вт, 10 мар" in edit.text and "Записей нет" in edit.text
+    assert set(tg.buttons(edit)) == {"← Вчера", "📅 Тренировки", "📋 Упражнения"}
+
+    calls = await tg.send(data=tg.buttons(edit)["📅 Тренировки"], message_id=5001)
+    (listed,) = [c for c in calls if isinstance(c, EditMessageText)]
+    assert "<b>Вчера · пн, 9 мар</b> · 2 упражнения, 3 подхода\nЖим лёжа, Тяга" in listed.text
+    assert set(tg.buttons(listed)) == {"Вчера", "📋 Упражнения"}
+
+    calls = await tg.send(data=tg.buttons(card)["Жим лёжа"], message_id=5001)
+    (opened,) = [c for c in calls if isinstance(c, EditMessageText)]
+    assert "🏋️ <b>Жим лёжа</b>" in opened.text and "2. 70 кг × 10" in opened.text
+
+    await tg.send("/days")
+    assert "Тренировки по дням" in tg.wire.sent()[-1].text
+    await tg.send("/history")
+    assert "Тренировки по дням" in tg.wire.sent()[-1].text
 
 
 async def test_coach_answers_stay_in_history_as_plain_text(tg):
@@ -311,6 +351,7 @@ async def test_command_menu_is_published_for_users_and_admins():
     assert calls[0].scope.type == "all_private_chats" and calls[0].commands == USER_COMMANDS
     assert [c.scope.chat_id for c in calls[1:]] == [1, 2]
     assert {c.command for c in ADMIN_COMMANDS} >= {"allow", "deny", "users", "today", "undo"}
+    assert [c.command for c in USER_COMMANDS][:3] == ["today", "yesterday", "days"]
 
 
 def test_formatting_helpers():
@@ -327,6 +368,9 @@ def test_formatting_helpers():
     assert day_label(today, today) == "Сегодня · вт, 10 мар"
     assert day_label(date(2026, 3, 9), today) == "Вчера · пн, 9 мар"
     assert day_label(date(2025, 12, 31), today) == "Ср, 31 дек 2025"
+    assert [day_button(date(2026, 3, d), today) for d in (10, 9, 2)] == [
+        "Сегодня", "Вчера", "Пн, 2 мар"
+    ]
     assert split("а" * 10 + "\n" + "б" * 10, 12) == ["а" * 10, "б" * 10]
     assert split("x\n\n", 5) == ["x"]
 
@@ -340,6 +384,9 @@ def test_callback_payloads_round_trip_and_stay_small():
         (HistoryData(ex=7, off=10).pack(), OpenHistory(7, 10)),
         (OptionData(pid="a1b2c3", i=2).pack(), ChooseOption("a1b2c3", 2)),
         ("l:16", ListExercises(16)),
+        (DayData(day=20260309).pack(), OpenDay(date(2026, 3, 9))),
+        (DayData().pack(), OpenDay(None)),
+        (DaysData(off=7).pack(), ListDays(7)),
     ]:
         assert decode(data) == action and len(data.encode()) <= 64
     for legacy in ["g:20260105:v:1:1", "", None, "x:abc", "u:1:2:3"]:

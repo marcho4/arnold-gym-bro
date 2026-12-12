@@ -86,6 +86,15 @@ class JournalRepository(Protocol):
 
     async def day_entries(self, user_id: int, day: date) -> list[Entry]: ...
 
+    async def entries_on(self, user_id: int, days: list[date]) -> list[Entry]:
+        """Active entries on the given dates: newest date first, then in recorded order."""
+
+    async def training_days(self, user_id: int, *, limit: int, offset: int = 0) -> list[date]:
+        """Dates with at least one active entry, newest first."""
+
+    async def adjacent_days(self, user_id: int, day: date) -> tuple[date | None, date | None]:
+        """The closest training dates before and after ``day``."""
+
     async def history(
         self,
         user_id: int,

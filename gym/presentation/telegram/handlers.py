@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from contextlib import suppress
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, F, Router
@@ -18,6 +18,7 @@ from ...application.access import AccessService
 from ...application.chat import ChatService
 from ...application.views import (
     CancelPending,
+    ListDays,
     ListExercises,
     MessageView,
     OpenDay,
@@ -57,9 +58,9 @@ class ChatHandlers:
     def register(self, router: Router) -> None:
         router.message.register(self.on_help, Command("start", "help", ignore_case=True))
         router.message.register(self.on_today, Command("today", ignore_case=True))
-        router.message.register(
-            self.on_exercises, Command("exercises", "history", ignore_case=True)
-        )
+        router.message.register(self.on_yesterday, Command("yesterday", ignore_case=True))
+        router.message.register(self.on_days, Command("days", "history", ignore_case=True))
+        router.message.register(self.on_exercises, Command("exercises", ignore_case=True))
         router.message.register(self.on_undo, Command("undo", ignore_case=True))
         router.message.register(self.on_cancel, Command("cancel", ignore_case=True))
         router.message.register(self.on_unknown_command, F.text.startswith("/"))
@@ -91,6 +92,13 @@ class ChatHandlers:
 
     async def on_today(self, message: Message, bot: Bot, event_update: Update) -> None:
         await self._command(message, bot, event_update, OpenDay())
+
+    async def on_yesterday(self, message: Message, bot: Bot, event_update: Update) -> None:
+        yesterday = self._day(message) - timedelta(days=1)
+        await self._command(message, bot, event_update, OpenDay(yesterday))
+
+    async def on_days(self, message: Message, bot: Bot, event_update: Update) -> None:
+        await self._command(message, bot, event_update, ListDays())
 
     async def on_exercises(self, message: Message, bot: Bot, event_update: Update) -> None:
         await self._command(message, bot, event_update, ListExercises())

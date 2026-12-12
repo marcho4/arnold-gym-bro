@@ -49,6 +49,8 @@ class CardView:
     undo_revision: int | None = None
     can_repeat: bool = False
     transcript: str | None = None
+    earlier: date | None = None             # the training day before ``date``
+    later: date | None = None               # the next one, or today
     live: bool = True
 
 
@@ -83,6 +85,25 @@ class HistoryView:
 
 
 @dataclass(frozen=True)
+class DayItem:
+    date: date
+    exercises: tuple[str, ...]
+    set_count: int
+
+
+@dataclass(frozen=True)
+class DaysView:
+    """Training days, newest first: the journal grouped by date."""
+
+    today: date
+    items: tuple[DayItem, ...]
+    offset: int
+    page_size: int
+    has_more: bool
+    live: bool = True
+
+
+@dataclass(frozen=True)
 class QuestionView:
     text: str
     options: tuple[str, ...]
@@ -102,7 +123,7 @@ class HelpView:
     live: bool = False
 
 
-View = CardView | ExercisesView | HistoryView | QuestionView | MessageView | HelpView
+View = CardView | ExercisesView | HistoryView | DaysView | QuestionView | MessageView | HelpView
 
 
 @dataclass(frozen=True)
@@ -142,6 +163,11 @@ class ListExercises:
 
 
 @dataclass(frozen=True)
+class ListDays:
+    offset: int = 0
+
+
+@dataclass(frozen=True)
 class ChooseOption:
     pending_id: str
     index: int
@@ -154,7 +180,7 @@ class CancelPending:
 
 @dataclass(frozen=True)
 class OpenDay:
-    date: date | None = None
+    date: date | None = None  # None: today
 
 
 @dataclass(frozen=True)
@@ -163,6 +189,6 @@ class Refresh:
 
 
 UserAction = (
-    Undo | OpenExercise | RepeatLast | OpenHistory | ListExercises | ChooseOption
+    Undo | OpenExercise | RepeatLast | OpenHistory | ListExercises | ListDays | ChooseOption
     | CancelPending | OpenDay | Refresh
 )

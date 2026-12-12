@@ -74,6 +74,26 @@ async def test_previous_entry_skips_same_day_deleted_and_notes_only(uow):
     assert [e.plan for e in day] == ["только план"]
 
 
+async def test_training_days_group_active_entries_by_date_per_owner(uow):
+    owner, other = new_owner(), new_owner()
+    await add(uow, owner, "Жим", D1, ws(60))
+    await add(uow, owner, "Тяга", D1, ws(45))
+    await add(uow, owner, "Жим", D2, ws(70), deleted=True)
+    await add(uow, owner, "Присед", D3, ws(100))
+    await add(uow, other, "Жим", D2, ws(50))
+    async with uow(read_only=True) as unit:
+        assert await unit.journal.training_days(owner, limit=10) == [D3, D1]
+        assert await unit.journal.training_days(owner, limit=1, offset=1) == [D1]
+        assert await unit.journal.adjacent_days(owner, D2) == (D1, D3)
+        assert await unit.journal.adjacent_days(owner, D1) == (None, D3)
+        assert await unit.journal.adjacent_days(other, D2) == (None, None)
+        entries = await unit.journal.entries_on(owner, [D1, D2, D3])
+        assert await unit.journal.entries_on(owner, []) == []
+    assert [(e.date, e.exercise.name) for e in entries] == [
+        (D3, "Присед"), (D1, "Жим"), (D1, "Тяга"),
+    ]
+
+
 async def test_read_only_units_cannot_write(uow):
     with pytest.raises(DBAPIError, match="read-only"):
         async with uow(read_only=True) as unit:

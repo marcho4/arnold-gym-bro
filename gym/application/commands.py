@@ -16,6 +16,7 @@ class Action(StrEnum):
     DELETE = "delete"    # remove sets, or the whole entry
     REPEAT = "repeat"    # copy the previous session, optionally with changes
     SHOW = "show"        # open an exercise without changing anything
+    DAY = "day"          # show a whole training day without changing anything
     UNDO = "undo"        # take back the latest change
 
 
@@ -107,3 +108,4 @@ class InterpretContext:
     day_entries: tuple[EntryBrief, ...] = field(default_factory=tuple)
     pending: PendingBrief | None = None
     coach_reply: str | None = None      # the coach's last answer, when it spoke last
+    training_days: tuple[date, ...] = ()  # recent dates with entries, newest first

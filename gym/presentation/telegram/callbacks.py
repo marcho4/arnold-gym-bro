@@ -9,6 +9,7 @@ from aiogram.filters.callback_data import CallbackData
 from ...application.views import (
     CancelPending,
     ChooseOption,
+    ListDays,
     ListExercises,
     OpenDay,
     OpenExercise,
@@ -55,6 +56,10 @@ class DayData(CallbackData, prefix="d"):
     day: int = 0
 
 
+class DaysData(CallbackData, prefix="w"):
+    off: int = 0
+
+
 def day_code(day: date | None) -> int:
     return int(f"{day:%Y%m%d}") if day else 0
 
@@ -88,6 +93,8 @@ def decode(data: str | None) -> UserAction:
             return CancelPending()
         if prefix == "d":
             return OpenDay(_day(DayData.unpack(data).day))
+        if prefix == "w":
+            return ListDays(DaysData.unpack(data).off)
     except (ValueError, TypeError):
         pass
     return Refresh()

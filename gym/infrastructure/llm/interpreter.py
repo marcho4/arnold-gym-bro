@@ -49,12 +49,18 @@ def _entry(brief: EntryBrief) -> dict[str, Any]:
     return data
 
 
+def _day(day: date) -> str:
+    return f"{day.isoformat()} ({WEEKDAYS[day.weekday()]})"
+
+
 def serialize(context: InterpretContext) -> dict[str, Any]:
     """Only what the model needs to resolve references; nothing about other users."""
     data: dict[str, Any] = {
-        "today": f"{context.today.isoformat()} ({WEEKDAYS[context.today.weekday()]})",
+        "today": _day(context.today),
         "exercises": list(context.exercises),
     }
+    if context.training_days:
+        data["days"] = [_day(day) for day in context.training_days]
     if context.focus_exercise:
         data["focus"] = _entry(context.focus) if context.focus else {
             "exercise": context.focus_exercise,

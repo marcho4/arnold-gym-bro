@@ -10,8 +10,10 @@ from gym.application.views import (
     CancelPending,
     CardView,
     ChooseOption,
+    DaysView,
     ExercisesView,
     HistoryView,
+    ListDays,
     ListExercises,
     MessageView,
     OpenDay,
@@ -357,6 +359,73 @@ async def test_day_overview_refresh_and_live_message_tracking(bot):
     assert await bot.chat.swap_live_message(bot.owner, 10) is None
     assert await bot.chat.swap_live_message(bot.owner, 11) == 10
     assert await bot.chat.swap_live_message(bot.owner, 11) is None
+
+
+async def test_a_day_shows_every_exercise_and_steps_between_workout_days(bot):
+    await bot.say("два", said(op("add", "Жим", s(60, 12), s(70, 10)),
+                              op("add", "Тяга", s(45, 12), note="плечо")))
+    await bot.say("присед", said(op("add", "Присед", s(100, 5))), day=D3)
+
+    first = card_of(await bot.press(OpenDay(D1), day=D3))
+    assert first.exercise is None and first.date == D1 and first.today == D3
+    assert [(e.exercise, len(e.sets)) for e in first.others] == [("Жим", 2), ("Тяга", 1)]
+    assert first.others[1].session_note == "плечо"
+    assert (first.earlier, first.later) == (None, D3)
+    rest = card_of(await bot.press(OpenDay(D2), day=D3))
+    assert rest.others == () and (rest.earlier, rest.later) == (D1, D3)
+    last = card_of(await bot.press(OpenDay(D3), day=D3))
+    assert [e.exercise for e in last.others] == ["Присед"] and (last.earlier, last.later) == (D1, None)
+    assert card_of(await bot.press(OpenDay(D3), day=D2)).date == D2, "no days from the future"
+    empty_today = card_of(await bot.press(OpenDay(), day=D3.replace(day=20)))
+    assert (empty_today.earlier, empty_today.later) == (D3, None)
+
+    # Looking around does not move the focus: a short follow-up still goes to the squat.
+    card = card_of(await bot.say("ещё", said(op("add", None, s(100, 5))), day=D3))
+    assert card.exercise == "Присед" and len(card.entry.sets) == 2
+
+
+async def test_spoken_day_request_keeps_focus_is_logged_and_replayed(bot):
+    await bot.say("жим", said(op("add", "Жим", s(60, 12))))
+    await bot.say("тяга", said(op("add", "Тяга", s(45, 12))), day=D2)
+    uid = next(bot.ids)
+    shown = await bot.say("что я делал вчера", said(op("day", day=D1)), day=D2, uid=uid)
+    card = card_of(shown)
+    assert not shown.saved and card.exercise is None and card.date == D1
+    assert [e.exercise for e in card.others] == ["Жим"] and card.later == D2
+    assert bot.interpreter.calls[-1][1].training_days == (D2, D1)
+    (event,) = await bot.events("day_requested")
+    assert event[1]["training_date"] == D1.isoformat()
+    assert event[1]["message_date"] == D2.isoformat()
+
+    replayed = card_of(await bot.say("что я делал вчера", day=D2, uid=uid))
+    assert replayed.date == D1 and replayed.exercise is None
+    card = card_of(await bot.say("ещё", said(op("add", None, s(50, 10))), day=D2))
+    assert card.exercise == "Тяга" and card.date == D2 and len(card.entry.sets) == 2
+
+    future = card_of(await bot.say("что будет завтра", said(op("day", day=D3)), day=D2))
+    assert future.warning == "12.03 ещё не наступило."
+    mixed = card_of(await bot.say("ещё и покажи день", said(
+        op("add", None, s(55, 10)), op("day"),
+    ), day=D2))
+    assert mixed.exercise is None and mixed.date == D2 and mixed.notices == ("Тяга: +1 подход",)
+    assert mixed.undo_revision is not None
+
+
+async def test_days_list_groups_the_journal_by_date_and_pages(bot):
+    for day in range(1, 10):
+        operations = [op("add", "Жим", s(60, 10), s(60, 8))]
+        if day % 2:
+            operations.append(op("add", "Тяга", s(45, 12)))
+        await bot.say("день", said(*operations), day=D1.replace(day=day))
+    page = (await bot.press(ListDays(), day=D1.replace(day=20))).views[0]
+    assert isinstance(page, DaysView) and page.has_more and page.offset == 0
+    assert [item.date.day for item in page.items] == [9, 8, 7, 6, 5, 4, 3]
+    assert page.items[0].exercises == ("Жим", "Тяга") and page.items[0].set_count == 3
+    assert page.items[1].exercises == ("Жим",) and page.items[1].set_count == 2
+    older = (await bot.press(ListDays(7))).views[0]
+    assert [item.date.day for item in older.items] == [2, 1] and not older.has_more
+    beyond = (await bot.press(ListDays(70))).views[0]
+    assert beyond.items == () and beyond.offset == 70
 
 
 async def test_users_never_see_each_other(uow):

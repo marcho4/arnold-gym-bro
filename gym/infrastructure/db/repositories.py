@@ -138,12 +138,41 @@ class SqlJournalRepository:
         )
 
     async def day_entries(self, user_id: int, day: date) -> list[Entry]:
+        return await self.entries_on(user_id, [day])
+
+    async def entries_on(self, user_id: int, days: list[date]) -> list[Entry]:
+        if not days:
+            return []
         entries = await self._all(
             self._entries(user_id)
-            .where(EntryRow.training_date == day, EntryRow.deleted_at.is_(None))
-            .order_by(EntryRow.created_at, EntryRow.id)
+            .where(EntryRow.training_date.in_(days), EntryRow.deleted_at.is_(None))
+            .order_by(EntryRow.training_date.desc(), EntryRow.created_at, EntryRow.id)
         )
         return [entry for entry in entries if entry.active]
+
+    def _active_dates(self, user_id: int):
+        return select(EntryRow.training_date).where(
+            EntryRow.user_id == user_id, EntryRow.deleted_at.is_(None)
+        )
+
+    async def training_days(self, user_id: int, *, limit: int, offset: int = 0) -> list[date]:
+        return list(await self.session.scalars(
+            self._active_dates(user_id)
+            .group_by(EntryRow.training_date)
+            .order_by(EntryRow.training_date.desc())
+            .limit(max(1, min(limit, 1000)))
+            .offset(max(0, offset))
+        ))
+
+    async def adjacent_days(self, user_id: int, day: date) -> tuple[date | None, date | None]:
+        dates = self._active_dates(user_id).subquery()
+        row = (await self.session.execute(select(
+            select(func.max(dates.c.training_date))
+            .where(dates.c.training_date < day).scalar_subquery(),
+            select(func.min(dates.c.training_date))
+            .where(dates.c.training_date > day).scalar_subquery(),
+        ))).one()
+        return row[0], row[1]
 
     async def history(
         self,

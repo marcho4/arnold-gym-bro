@@ -112,6 +112,23 @@ async def test_a_question_from_the_model_saves_nothing():
     assert result.options == ("10", "12", "8", "6")
 
 
+async def test_interpreter_knows_recent_training_days_and_can_show_a_day():
+    operation = {"action": "day", "exercise": None, "date": "2026-03-06", "sets": [],
+                 "session_note": None, "plan": None}
+    client, seen = gateway(completion(interpretation(operations=[operation])))
+    context = InterpretContext(today=TODAY, training_days=(date(2026, 3, 9), date(2026, 3, 6)))
+    async with client:
+        result = await LlmInterpreter(ChatCompletions(client, "http://x", "", "m")).interpret(
+            "покажи прошлую тренировку", context
+        )
+    user = json.loads(json.loads(seen[0].content)["messages"][1]["content"])
+    assert user["context"]["days"] == ["2026-03-09 (понедельник)", "2026-03-06 (пятница)"]
+    (op,) = result.operations
+    assert op.action is Action.DAY and op.date == date(2026, 3, 6) and op.exercise is None
+    actions = SCHEMA["$defs"]["OperationModel"]["properties"]["action"]["enum"]
+    assert "day" in actions
+
+
 def test_strict_schema_requires_every_key_and_has_no_length_keywords():
     def walk(node):
         if isinstance(node, dict):

@@ -68,6 +68,11 @@ class Shown:
 
 
 @dataclass(frozen=True)
+class ShownDay:
+    date: date
+
+
+@dataclass(frozen=True)
 class _Target:
     operation: Operation
     exercise: Exercise | None  # None: create ``name``
@@ -92,14 +97,17 @@ class JournalService:
         *,
         today: date,
         focus: Focus | None,
-    ) -> list[Change | Shown]:
+    ) -> list[Change | Shown | ShownDay]:
         """Resolve every operation first, then write; nothing is saved on any error."""
         targets = await self._resolve(uow, user_id, operations, today, focus)
-        results: list[Change | Shown] = []
+        results: list[Change | Shown | ShownDay] = []
         created: dict[str, Exercise] = {}
         for target in targets:
             if target.operation.action is Action.UNDO:
                 results.append(await self.undo(uow, user_id))
+                continue
+            if target.operation.action is Action.DAY:
+                results.append(ShownDay(target.day))
                 continue
             exercise = target.exercise or created.get(normalize_name(target.name))
             if target.operation.action is Action.SHOW:
@@ -125,6 +133,12 @@ class JournalService:
             exercise: Exercise | None
             if op.action is Action.UNDO:
                 targets.append(_Target(op, None, "", today))
+                continue
+            if op.action is Action.DAY:
+                day = op.date or today
+                if day > today:
+                    raise DomainError(f"{day:%d.%m} ещё не наступило.")
+                targets.append(_Target(op, None, "", day))
                 continue
             if op.exercise_id is not None:
                 exercise = by_id.get(op.exercise_id) or await uow.journal.exercise(
