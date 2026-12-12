@@ -1,359 +1,130 @@
-"""Integration checks against the migrated PostgreSQL test database."""
+"""Repositories and the coach's read-only search against PostgreSQL."""
 
-import asyncio
-import math
-import secrets
+from datetime import date
 
 import pytest
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
 
-from gym.config import database_url
-from gym.db import ConflictError, EntryRevision, Station, Storage
-from gym.domain import DomainError, DomainService, normalize_station, validate_set
-
-
-@pytest.fixture
-async def sessions():
-    engine = create_async_engine(database_url())
-    yield async_sessionmaker(engine, expire_on_commit=False)
-    await engine.dispose()
+from gym.application.coach import CoachService
+from gym.application.ports import HistoryQuery
+from gym.domain.workout import Entry, Operation, WorkoutSet
+from gym.infrastructure.db.tables import EntryRow, RevisionRow, UserRow
+from conftest import D1, D2, D3, new_owner
 
 
-@pytest.fixture
-def owner():
-    return 10_000_000_000 + secrets.randbelow(10_000_000_000)
+def ws(kg, reps=10, note=None):
+    return WorkoutSet.create(1, reps=reps, kg=kg, note=note)
 
 
-def command(action="append", station="Жим", **extra):
-    return {"action": action, "station": station, **extra}
+async def add(uow, owner, name, day, *sets, deleted=False, plan=None):
+    async with uow() as unit:
+        await unit.lock_user(owner)
+        exercise = await unit.journal.create_exercise(owner, name)
+        entry = await unit.journal.entry(owner, exercise.id, day) or Entry(exercise, day)
+        before = entry.snapshot() if entry.id else None
+        entry.add(list(sets), plan=plan)
+        if deleted:
+            entry.delete()
+        await unit.journal.save(owner, entry, Operation.APPEND, before)
+        return entry
 
 
-def workout_set(kg=40, reps=10, **extra):
-    return {"kg": kg, "reps": reps, "load_kind": "kg", **extra}
-
-
-async def save(sessions, owner, action, day="2026-01-01", **kwargs):
-    async with sessions() as session, session.begin():
-        return await DomainService(session).apply(owner, action, day, **kwargs)
-
-
-def test_normalization_and_full_set_validation():
-    assert normalize_station("  ЖИМ\t лёжа  ") == normalize_station("жим лёжа")
-    assert normalize_station("жим лёжа") != normalize_station("жим лежа")
-    assert validate_set({"load_kind": "bodyweight", "reps": 5}, 1)["kg"] is None
-    for bad in [
-        workout_set(kg=0),
-        workout_set(kg=-1),
-        workout_set(kg=math.inf),
-        workout_set(kg=math.nan),
-        workout_set(reps=True),
-        workout_set(reps=1.5),
-        workout_set(rir=11),
-        workout_set(rir=1.5),
-        workout_set(load_kind=None),
-    ]:
-        with pytest.raises(DomainError):
-            validate_set(bad, 1)
-
-
-async def test_append_edit_notes_and_owner_scope(sessions, owner):
-    first = await save(
-        sessions,
-        owner,
-        command(
-            sets=[workout_set(), workout_set(reps=8)], session_note="Тяжело", next_time="+2 кг"
-        ),
-        expected_revision=0,
-    )
-    second = await save(
-        sessions,
-        owner,
-        command(station="  ЖИМ ", sets=[workout_set(42)], session_note="Устал"),
-        expected_revision=1,
-    )
-    assert second["id"] == first["id"]
-    assert [s["position"] for s in second["sets"]] == [1, 2, 3]
-    assert second["session_note"] == "Тяжело\nУстал"
-    assert second["next_time"] == "+2 кг"
-    corrected = await save(
-        sessions,
-        owner,
-        command("edit", sets=[{"position": 2, "reps": 7}], session_note="Исправлено"),
-        expected_revision=2,
-    )
-    assert corrected["sets"][1]["kg"] == 40
-    assert corrected["sets"][1]["reps"] == 7
-    assert corrected["session_note"] == "Исправлено"
-    async with sessions() as session:
-        domain = DomainService(session)
-        assert await domain.history(owner + 100_000_000_000) == []
-        assert await domain.get_entry(owner + 100_000_000_000, first["id"], True) is None
-        assert len(await domain.snapshot(owner, "2026-01-01")) == 1
-        assert (
-            await session.execute(
-                select(func.count()).select_from(Station).where(Station.user_id == owner)
-            )
-        ).scalar_one() == 1
-
-
-async def test_repeat_strictly_earlier_active_and_explicit_patch(sessions, owner):
-    source = await save(
-        sessions,
-        owner,
-        command(
-            sets=[workout_set(rir=2, note="медленно")], session_note="сессия", next_time="добавить"
-        ),
-    )
-    await save(sessions, owner, command(sets=[workout_set(80)]), "2026-01-05")
-    repeated = await save(
-        sessions,
-        owner,
-        command("repeat", sets=[{"position": 1, "kg": 45}]),
-        "2026-01-03",
-        expected_revision=0,
-        source_id=source["id"],
-        source_revision=1,
-    )
-    assert repeated["sets"] == [
-        {"position": 1, "kg": 45, "reps": 10, "load_kind": "kg", "rir": None, "note": None}
+async def test_save_writes_revisions_in_the_stored_snapshot_format(uow):
+    owner = new_owner()
+    entry = await add(uow, owner, "Жим", D1, ws(60, 12))
+    async with uow(read_only=True) as unit:
+        (revision,) = await unit.journal.recent_revisions(owner, 5)
+        row = await unit.session.scalar(select(RevisionRow).where(RevisionRow.id == revision.id))
+        stored = await unit.session.scalar(select(EntryRow).where(EntryRow.id == entry.id))
+    assert revision.before is None and revision.operation is Operation.APPEND
+    assert row.after_snapshot["station"] == "Жим" and row.after_snapshot["revision"] == 1
+    assert stored.sets == [
+        {"position": 1, "kg": 60, "reps": 12, "load_kind": "kg", "rir": None, "note": None}
     ]
-    assert repeated["session_note"] is None and repeated["next_time"] is None
-    with pytest.raises(DomainError, match="более ранней"):
-        await save(sessions, owner, command("repeat"), "2025-12-31")
-    with pytest.raises(ConflictError):
-        await save(
-            sessions,
-            owner,
-            command("repeat"),
-            "2026-01-06",
-            source_id=repeated["id"],
-            source_revision=999,
+
+
+async def test_exercise_names_are_unique_per_owner_and_reused(uow):
+    owner, other = new_owner(), new_owner()
+    async with uow() as unit:
+        await unit.lock_user(owner)
+        await unit.lock_user(other)
+        first = await unit.journal.create_exercise(owner, "Жим у окна")
+        again = await unit.journal.create_exercise(owner, "жим  у ОКНА")
+        foreign = await unit.journal.create_exercise(other, "Жим у окна")
+        assert again == first and foreign.id != first.id
+        assert await unit.journal.exercise(other, first.id) is None
+        # An exercise without active entries is hidden from the list.
+        assert await unit.journal.exercises(owner) == []
+
+
+async def test_previous_entry_skips_same_day_deleted_and_notes_only(uow):
+    owner = new_owner()
+    await add(uow, owner, "Жим", D1, ws(50))
+    await add(uow, owner, "Жим", D2, ws(70), deleted=True)
+    await add(uow, owner, "Жим", D2.replace(day=11), plan="только план")
+    await add(uow, owner, "Жим", D3, ws(80))
+    async with uow(read_only=True) as unit:
+        exercise = (await unit.journal.exercises(owner))[0][0]
+        previous = await unit.journal.previous_entry(owner, exercise.id, D3)
+        listed = await unit.journal.exercises(owner)
+        day = await unit.journal.day_entries(owner, D2)
+    assert previous.date == D1 and previous.sets[0].kg == 50
+    assert listed[0][1] == D3
+    assert [e.plan for e in day] == ["только план"]
+
+
+async def test_read_only_units_cannot_write(uow):
+    with pytest.raises(DBAPIError, match="read-only"):
+        async with uow(read_only=True) as unit:
+            unit.session.add(UserRow(id=new_owner()))
+            await unit.session.flush()
+
+
+async def test_savepoint_discards_only_its_block(uow):
+    owner = new_owner()
+    async with uow() as unit:
+        await unit.lock_user(owner)
+        await unit.events.add(owner, "kept", {})
+        with pytest.raises(RuntimeError):
+            async with unit.savepoint():
+                await unit.journal.create_exercise(owner, "Пропадёт")
+                raise RuntimeError
+    async with uow(read_only=True) as unit:
+        count = await unit.session.scalar(
+            text("SELECT count(*) FROM stations WHERE user_id = :o"), {"o": owner}
         )
-    with pytest.raises(ConflictError):
-        await save(
-            sessions,
-            owner,
-            command("repeat"),
-            "2026-01-06",
-            source_id=source["id"],
-            source_revision=1,
+        events = await unit.session.scalar(
+            text("SELECT count(*) FROM events WHERE user_id = :o"), {"o": owner}
         )
+    assert (count, events) == (0, 1)
 
 
-async def test_invalid_multiset_rolls_back_completely(sessions, owner):
-    with pytest.raises(DomainError):
-        await save(sessions, owner, command(sets=[workout_set(), workout_set(kg=0)]))
-    async with sessions() as session:
-        assert await DomainService(session).history(owner) == []
-        assert (
-            await session.execute(
-                select(func.count())
-                .select_from(EntryRevision)
-                .where(EntryRevision.user_id == owner)
-            )
-        ).scalar_one() == 0
+class NoCoach:
+    async def reply(self, *args):
+        raise AssertionError("not used")
 
 
-async def test_append_positions_and_empty_patches_are_rejected(sessions, owner):
-    with pytest.raises(DomainError):
-        await save(sessions, owner, command(sets=[workout_set(position=1)]))
-    await save(sessions, owner, command(sets=[workout_set()]))
-    for patch in ({"position": 1}, {"position": 1, "typo": 4}, {"position": 0, "reps": 4}):
-        with pytest.raises(DomainError):
-            await save(sessions, owner, command("edit", sets=[patch]))
+async def test_coach_search_is_owner_scoped_bounded_and_paged(uow):
+    owner, other = new_owner(), new_owner()
+    for day in range(1, 31):
+        await add(uow, owner, "Жим", date(2026, 3, day), ws(60, note="н" * 300))
+    await add(uow, owner, "Тяга", D1, ws(40))
+    await add(uow, owner, "Тяга", D2, ws(45), deleted=True)
+    await add(uow, other, "Жим", D1, ws(999))
+    coach = CoachService(uow, NoCoach())
+    today = date(2026, 3, 31)
 
+    page = await coach.search(owner, today, HistoryQuery(date(2026, 3, 1), today, "ЖИМ"))
+    assert len(page["entries"]) == 25 and page["has_more"] and page["next_offset"] == 25
+    assert page["entries"][0]["date"] == "2026-03-01"
+    assert all(e["details_truncated"] for e in page["entries"])
+    assert len(page["entries"][0]["sets"][0]["note"]) == 200
+    rest = await coach.search(owner, today, HistoryQuery(date(2026, 3, 1), today, "Жим", 25))
+    assert len(rest["entries"]) == 5 and not rest["has_more"]
 
-async def test_undo_tombstone_reuse_and_stale_revision(sessions, owner):
-    first = await save(sessions, owner, command(sets=[workout_set()]))
-    async with sessions() as session, session.begin():
-        undone = await DomainService(session).undo(owner, "Жим", "2026-01-01", expected_revision=1)
-    assert undone["deleted"] and undone["revision"] == 2
-    assert undone["sets"] == [] and undone["session_note"] is None and undone["next_time"] is None
-    with pytest.raises(ConflictError):
-        await save(sessions, owner, command(sets=[workout_set(80)]), expected_revision=1)
-    recreated = await save(sessions, owner, command(sets=[workout_set(50)]), expected_revision=2)
-    assert recreated["id"] == first["id"] and recreated["revision"] == 3
-    assert len(recreated["sets"]) == 1
-    async with sessions() as session, session.begin():
-        domain = DomainService(session)
-        undone_again = await domain.undo(owner, "Жим", "2026-01-01", expected_revision=3)
-        assert undone_again["deleted"]
-        with pytest.raises(DomainError, match="Нет действия"):
-            await domain.undo(owner, "Жим", "2026-01-01", expected_revision=4)
-
-
-async def test_dialog_dedup_and_mutation_share_transaction(sessions, owner):
-    update_id = secrets.randbelow(10**15)
-    async with sessions() as session, session.begin():
-        store = Storage(session)
-        await store.lock_owner(owner)
-        assert await store.get_processed(update_id, owner) is None
-        initial = await store.get_dialog(owner)
-        assert initial["version"] == 0
-        card = await DomainService(session).apply(
-            owner, command(sets=[workout_set()]), "2026-01-01", expected_revision=0
-        )
-        state = await store.save_dialog(
-            owner, "2026-01-01", {"entry_id": card["id"]}, expected_version=0
-        )
-        await store.record_processed(update_id, owner, {"text": "Сохранено"})
-        assert state["version"] == 1
-    async with sessions() as session, session.begin():
-        store = Storage(session)
-        assert await store.get_processed(update_id, owner) == {"text": "Сохранено"}
-        assert await store.get_processed(update_id, owner + 1) is None
-        with pytest.raises(ConflictError):
-            await store.save_dialog(owner, "2026-01-02", {}, expected_version=0)
-
-
-async def test_postgres_owner_lock_serializes_missing_entry(sessions, owner):
-    async def writer(kg):
-        return await save(sessions, owner, command(sets=[workout_set(kg)]))
-
-    results = await asyncio.gather(writer(40), writer(45))
-    assert results[0]["id"] == results[1]["id"]
-    async with sessions() as session:
-        card = (await DomainService(session).history(owner))[0]
-        assert len(card["sets"]) == 2 and card["revision"] == 2
-        assert [s["position"] for s in card["sets"]] == [1, 2]
-
-
-async def test_canceled_source_is_excluded_and_edit_undo_restores(sessions, owner):
-    first = await save(sessions, owner, command(sets=[workout_set(40)]))
-    second = await save(sessions, owner, command(sets=[workout_set(45)]), "2026-01-02")
-    async with sessions() as session, session.begin():
-        await DomainService(session).undo(owner, "Жим", "2026-01-02", expected_revision=1)
-    repeated = await save(sessions, owner, command("repeat"), "2026-01-03")
-    assert repeated["sets"][0]["kg"] == first["sets"][0]["kg"]
-    assert repeated["sets"][0]["kg"] != second["sets"][0]["kg"]
-    await save(
-        sessions,
-        owner,
-        command("edit", sets=[{"position": 1, "reps": 3}], session_note="new"),
-        "2026-01-03",
-        expected_revision=1,
-    )
-    async with sessions() as session, session.begin():
-        restored = await DomainService(session).undo(owner, "Жим", "2026-01-03", 2)
-        assert restored["sets"][0]["reps"] == 10 and restored["session_note"] is None
-
-
-async def test_undo_is_scoped_to_card_with_newer_other_station(sessions, owner):
-    original = await save(sessions, owner, command(sets=[workout_set()]))
-    await save(sessions, owner, command("edit", sets=[{"position": 1, "reps": 4}]))
-    newer = await save(sessions, owner, command(station="Тяга", sets=[workout_set(70)]))
-    async with sessions() as session, session.begin():
-        domain = DomainService(session)
-        restored = await domain.undo(owner, "Жим", "2026-01-01", 2)
-        assert restored["sets"] == original["sets"]
-        assert await domain.get_entry(owner, newer["id"]) == newer
-
-
-async def test_dialog_cards_bounds_dates_per_station_without_future(sessions, owner):
-    for day in range(1, 9):
-        await save(sessions, owner, command(sets=[workout_set()]), f"2026-01-{day:02d}")
-    other = await save(sessions, owner, command(station="Тяга", sets=[workout_set()]), "2026-01-01")
-    await save(sessions, owner, command(station="Будущий", sets=[workout_set()]), "2026-02-01")
-    async with sessions() as session:
-        cards = await DomainService(session).dialog_cards(owner, "2026-01-07")
-        assert len(cards) == 7
-        assert other["id"] in {card["id"] for card in cards}
-        assert [card["date"] for card in cards if card["station"] == "Жим"] == [
-            f"2026-01-{day:02d}" for day in range(7, 1, -1)
-        ]
-        assert all(card["date"] <= "2026-01-07" for card in cards)
-
-
-async def test_cross_day_source_and_destination_revision_guards(sessions, owner):
-    source = await save(sessions, owner, command(sets=[workout_set()]))
-    await save(
-        sessions, owner, command("edit", sets=[{"position": 1, "reps": 6}]), expected_revision=1
-    )
-    with pytest.raises(ConflictError):
-        await save(
-            sessions,
-            owner,
-            command("repeat"),
-            "2026-01-03",
-            expected_revision=0,
-            source_id=source["id"],
-            source_revision=1,
-        )
-    copied = await save(
-        sessions,
-        owner,
-        command("repeat"),
-        "2026-01-03",
-        expected_revision=0,
-        source_id=source["id"],
-        source_revision=2,
-    )
-    assert copied["sets"][0]["reps"] == 6
-    with pytest.raises(ConflictError):
-        await save(
-            sessions,
-            owner,
-            command("repeat"),
-            "2026-01-03",
-            expected_revision=0,
-            source_id=source["id"],
-            source_revision=2,
-        )
-    latest = await save(sessions, owner, command(sets=[workout_set(70)]), "2026-01-02")
-    with pytest.raises(ConflictError):
-        await save(
-            sessions,
-            owner,
-            command("repeat"),
-            "2026-01-04",
-            expected_revision=0,
-            source_id=latest["id"],
-            source_revision=1,
-        )
-
-
-async def test_durable_undo_availability_is_owner_scoped_and_no_redo(sessions, owner):
-    first = await save(sessions, owner, command(sets=[workout_set()]))
-    await save(sessions, owner, command(sets=[workout_set(50)]))
-    async with sessions() as session, session.begin():
-        domain = DomainService(session)
-        assert await domain.undo_available(owner, first["id"], 2)
-        assert not await domain.undo_available(owner, first["id"], 1)
-        assert not await domain.undo_available(owner + 100000000000, first["id"], 2)
-        restored = await domain.undo(owner, "Жим", "2026-01-01", 2)
-        assert restored["sets"] == first["sets"]
-        assert not await domain.undo_available(owner, first["id"], restored["revision"])
-        with pytest.raises(DomainError):
-            await domain.undo(owner, "Жим", "2026-01-01", restored["revision"])
-
-
-async def test_nullable_edit_contract_preserves_unmentioned_fields(sessions, owner):
-    await save(
-        sessions,
-        owner,
-        command(
-            sets=[workout_set(rir=0, note="тяжёлый")], session_note="сегодня", next_time="ещё раз"
-        ),
-    )
-    card = await save(
-        sessions,
-        owner,
-        command(
-            "edit",
-            sets=[
-                {
-                    "position": -1,
-                    "kg": None,
-                    "reps": 11,
-                    "load_kind": None,
-                    "rir": None,
-                    "note": None,
-                }
-            ],
-            session_note=None,
-            next_time=None,
-        ),
-    )
-    assert card["sets"] == [dict(position=1, kg=40, reps=11, load_kind="kg", rir=0, note="тяжёлый")]
-    assert card["session_note"] == "сегодня" and card["next_time"] == "ещё раз"
+    pulls = await coach.search(owner, today, HistoryQuery(D1, D3, "тяга"))
+    assert [(e["date"], e["sets"][0]["kg"]) for e in pulls["entries"]] == [("2026-03-10", 40)]
+    assert (await coach.search(owner, today, HistoryQuery(D2, D1)))["error"]
+    assert (await coach.search(owner, today, HistoryQuery(date(2025, 1, 1), today)))["error"]
+    assert (await coach.search(owner, D1, HistoryQuery(D1, D2)))["error"]

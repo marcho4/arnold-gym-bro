@@ -8,9 +8,7 @@ from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from gym.config import database_url
-from gym.db import Base
-import gym.access  # Register the whitelist table with metadata.
-import gym.trainer  # Register the trainer memory table with metadata.
+from gym.infrastructure.db.tables import Base
 
 config = context.config
 if config.config_file_name:

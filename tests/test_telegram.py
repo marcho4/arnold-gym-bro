@@ -1,239 +1,346 @@
-"""End-to-end tests through Telegram and provider wire fixtures."""
+"""Telegram end to end: real aiogram dispatcher and database, fake wire and models."""
 
-from datetime import timedelta
-from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
+import itertools
+import secrets
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
-from sqlalchemy import text
-
-from gym.ai import MAX_VOICE_BYTES
-from gym.telegram.replies import ResultSender
-from wire import COPY, EDIT, FIRST, command, item
-
-
-@pytest.mark.parametrize("ending", ["\n", "\n\n", " \n"])
-async def test_long_reply_with_trailing_note_whitespace_keeps_buttons(ending):
-    message = SimpleNamespace(answer=AsyncMock())
-    await ResultSender().send(
-        message,
-        {
-            "text": "а" * 2000 + ending,
-            "buttons": [[{"text": "Исправить", "data": "edit"}]],
-        },
-    )
-    replies = message.answer.call_args_list
-    assert all(call.args[0].strip() for call in replies)
-    assert "".join(call.args[0] for call in replies) == "а" * 2000
-    assert replies[-1].kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "edit"
-
-
-async def test_two_days_voice_repeat_edit_undo_and_metrics(chat):
-    first_reply = await chat.send(voice={"file_size": len(chat.telegram.voice)})
-    assert "1. 60 кг × 12" in first_reply.text
-    (original,) = await chat.cards()
-    assert [s["reps"] for s in original["sets"]] == [12, 10, 8]
-    assert [s["rir"] for s in original["sets"]] == [None, None, 1]
-    assert [s["note"] for s in original["sets"]] == [None, None, "тяжёлый"]
-    assert original["next_time"] == "Девять повторов"
-    chat.now += timedelta(minutes=2)  # Midnight in Moscow
-    menu = await chat.send("/history")
-    view = await chat.send(data=chat.button(menu, "Жим у окна"))
-    assert "2026-01-05" in view.text and "тяжёлый" in view.text
-    chat.button(view, "Повторить как тогда")
-    assert await chat.cards() == [original]
-    saved = await chat.send(COPY)
-    current, old = await chat.cards()
-    assert old == original
-    assert [(s["kg"], s["reps"]) for s in current["sets"]] == [(60, 12), (70, 10), (70, 9)]
-    assert all(s["rir"] is None and s["note"] is None for s in current["sets"])
-    assert current["next_time"] is None and current["session_note"] is None
-    assert "Сегодня" in saved.text and "В прошлый раз" in saved.text
-    await chat.send(data=chat.button(saved, "Исправить"))
-    changed = await chat.send(EDIT)
-    assert (await chat.cards())[0]["sets"][-1]["reps"] == 8
-    undo = chat.button(changed, "Отменить последнее изменение")
-    restored = await chat.send(data=undo)
-    assert all(
-        b.text != "Отменить последнее изменение"
-        for row in restored.reply_markup.inline_keyboard
-        for b in row
-    )
-    await chat.send(data=undo)
-    current, old = await chat.cards()
-    assert current["revision"] == 3 and current["sets"][-1]["reps"] == 9 and old == original
-    events = await chat.events()
-    assert [e.event_type for e in events] == [
-        "entry_saved",
-        "history_requested",
-        "entry_saved",
-        "entry_corrected",
-        "entry_undone",
-    ]
-    assert [e.properties["input_type"] for e in events if e.event_type == "entry_saved"] == [
-        "voice",
-        "text",
-    ]
-
-    report = Path(__file__).resolve().parents[1] / "sql" / "pilot.sql"
-    async with chat.sessions() as session:
-        rows = (await session.execute(text(report.read_text()))).mappings()
-        participant = next(row for row in rows if row["user_id"] == chat.owner)
-    assert participant["active_training_dates"] == 2
-    assert (
-        participant["returned_later_for_history"]
-        and participant["saved_after_history_same_station"]
-    )
-
-
-async def test_voice_text_same_content_and_group_ignored(chat):
-    assert await chat.send(voice={}, group=True) is None
-    await chat.send(voice={})
-    owner2 = chat.owner + 1
-    await chat.send(f"/allow {owner2}")
-    await chat.send(FIRST, owner=owner2)
-    (a,) = await chat.cards()
-    (b,) = await chat.cards(owner2)
-    for field in ("sets", "date", "session_note", "next_time", "station"):
-        assert a[field] == b[field]
-    assert chat.telegram.downloads == ["file"] and chat.providers["voice"] == 1
-
-
-async def test_append_replay_and_transport_failure_after_commit(chat):
-    await chat.send(FIRST)
-    uid = next(chat.ids)
-    chat.providers["answers"]["70 на 10"] = command("append", sets=[item(70, 10, "kg")])
-    chat.telegram.fail_send = True
-    assert await chat.send("70 на 10", uid=uid) is None
-    await chat.send("70 на 10", uid=uid)
-    (card,) = await chat.cards()
-    assert len(card["sets"]) == 4 and card["revision"] == 2 and card["sets"][-1]["reps"] == 10
-    assert card["next_time"] == "Девять повторов"
-    assert chat.providers["texts"].count("70 на 10") == 1
-    assert len(await chat.events()) == 2
-
-
-async def test_foreign_button_and_stale_double_repeat(chat):
-    reply = await chat.send(FIRST)
-    edit = chat.button(reply, "Исправить")
-    await chat.send(f"/allow {chat.owner + 1}")
-    other = await chat.send(data=edit, owner=chat.owner + 1)
-    assert "Жим у окна" not in other.text and not await chat.cards(chat.owner + 1)
-    chat.now += timedelta(days=1)
-    await chat.send(data=edit)
-    assert len(await chat.cards()) == 1
-    menu = await chat.send("/history")
-    previous = await chat.send(data=chat.button(menu, "Жим у окна"))
-    copy = chat.button(previous, "Повторить как тогда")
-    await chat.send(data=copy)
-    await chat.send(data=copy)
-    assert [c["revision"] for c in await chat.cards()] == [1, 1]
-    assert chat.providers["texts"] == [FIRST]
-
-
-async def test_button_on_inaccessible_message_still_replies_in_private_chat(chat):
-    reply = await chat.send(FIRST)
-    menu = chat.button(reply, "Мои тренажёры")
-    answer = await chat.send(data=menu, inaccessible=True)
-    assert answer is not None and answer.chat_id == chat.owner
-    assert answer.text == "Мои тренажёры"
-    assert await chat.send(data=menu, inaccessible=True, group=True) is None
-
-
-@pytest.mark.parametrize(
-    "failure", ["duration", "metadata", "actual_size", "broken_audio", "stt_timeout", "schema"]
+from aiogram import Bot
+from aiogram.client.session.base import BaseSession
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import (
+    AnswerCallbackQuery,
+    DeleteMessage,
+    EditMessageText,
+    GetFile,
+    SendMessage,
+    SetMyCommands,
 )
-async def test_failure_is_atomic_and_history_available(chat, failure):
-    await chat.send(FIRST)
-    if failure == "schema":
-        chat.providers["answers"]["сломано"] = {"action": "append"}
-        reply = await chat.send("сломано")
-    else:
-        voice = (
-            {"duration": 91}
-            if failure == "duration"
-            else {"file_size": MAX_VOICE_BYTES + 1}
-            if failure == "metadata"
-            else {}
+from aiogram.types import Chat, File, Message, Update
+
+from gym.application.access import AccessService
+from gym.application.ports import CoachReply
+from gym.application.views import (
+    ChooseOption,
+    ListExercises,
+    OpenExercise,
+    OpenHistory,
+    Refresh,
+    RepeatLast,
+    Undo,
+)
+from gym.domain.workout import LoadKind, WorkoutSet
+from gym.infrastructure.speech import HttpSpeechToText
+from gym.presentation.telegram import build_dispatcher
+from gym.presentation.telegram.callbacks import (
+    ExerciseData,
+    HistoryData,
+    OptionData,
+    RepeatData,
+    UndoData,
+    decode,
+)
+from gym.presentation.telegram.handlers import FAILED, UNKNOWN_COMMAND, UNSUPPORTED, VOICE_FAILED
+from gym.presentation.telegram.menu import ADMIN_COMMANDS, USER_COMMANDS, publish_commands
+from gym.presentation.telegram.messenger import split
+from gym.presentation.telegram.render import compact, day_label, set_line
+from conftest import Harness, new_owner, op, s, said
+
+
+class Wire(BaseSession):
+    """Records every Bot API call and answers like Telegram would."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+        self.message_ids = itertools.count(5000)
+        self.voice = b""
+        self.edit_error = None
+
+    async def close(self):
+        pass
+
+    async def make_request(self, bot, method, timeout=None):
+        self.calls.append(method)
+        if isinstance(method, SendMessage):
+            return Message(
+                message_id=next(self.message_ids),
+                date=datetime.now(timezone.utc),
+                chat=Chat(id=method.chat_id, type="private"),
+                text=method.text,
+            )
+        if isinstance(method, EditMessageText) and self.edit_error:
+            raise TelegramBadRequest(method=method, message=self.edit_error)
+        if isinstance(method, GetFile):
+            return File(file_id=method.file_id, file_unique_id="u", file_path="voice/1.oga")
+        return True
+
+    async def stream_content(self, url, **kwargs):
+        for start in range(0, len(self.voice), 65536):
+            yield self.voice[start: start + 65536]
+
+    def of(self, kind):
+        return [call for call in self.calls if isinstance(call, kind)]
+
+    def sent(self):
+        return self.of(SendMessage)
+
+
+class Telegram:
+    def __init__(self, uow, ogg):
+        self.app = Harness(uow)
+        self.owner = self.app.owner
+        self.wire = Wire()
+        self.wire.voice = ogg
+        self.bot = Bot("123456:local-test", session=self.wire)
+        self.ids = itertools.count(secrets.randbelow(10**15))
+        self.now = datetime(2026, 3, 10, 12, 0, tzinfo=timezone.utc)
+        self.transcript = "жим 60 на 12"
+        self.stt_calls = 0
+        self.http = httpx.AsyncClient(transport=httpx.MockTransport(self._stt))
+        self.access = AccessService(uow, frozenset({self.owner}))
+        self.dp = build_dispatcher(
+            chat=self.app.chat,
+            access=self.access,
+            speech=HttpSpeechToText(self.http, "http://stt/v1", "", "m"),
+            zone=ZoneInfo("Europe/Moscow"),
+            clock=lambda: self.now,
         )
-        if failure == "actual_size":
-            chat.telegram.voice = bytes(MAX_VOICE_BYTES + 1)
-        if failure == "broken_audio":
-            chat.telegram.voice = b"broken"
-        chat.providers["fail_stt"] = failure == "stt_timeout"
-        reply = await chat.send(voice=voice)
-    assert reply is not None and "удалось" in reply.text.lower()
-    assert (await chat.cards())[0]["revision"] == 1
-    assert [e.event_type for e in await chat.events()] == ["entry_saved", "processing_failed"]
-    listing = await chat.send("/history")
-    assert "1. 60 кг × 12" in (await chat.send(data=chat.button(listing, "Жим у окна"))).text
-    if failure in ("duration", "metadata"):
-        assert chat.telegram.downloads == []
+
+    def _stt(self, request):
+        self.stt_calls += 1
+        return httpx.Response(200, json={"text": self.transcript})
+
+    def expect(self, *answers):
+        self.app.interpreter.answers.extend(answers)
+
+    async def send(self, text=None, *, data=None, voice=None, owner=None, uid=None, group=False,
+                   message_id=None):
+        owner = owner or self.owner
+        uid = next(self.ids) if uid is None else uid
+        user = {"id": owner, "is_bot": False, "first_name": "А"}
+        chat = {"id": -100 if group else owner, "type": "group" if group else "private"}
+        message = {
+            "chat": chat, "from": user, "date": int(self.now.timestamp()),
+            "message_id": message_id or 100 + uid % 10**6,
+        }
+        if data is not None:
+            body = {"callback_query": {
+                "id": str(uid), "from": user, "chat_instance": "c", "data": data,
+                "message": {**message, "from": {"id": 1, "is_bot": True, "first_name": "B"},
+                            "text": "card"},
+            }}
+        elif voice is not None:
+            body = {"message": {**message, "voice": {"file_id": "f", "file_unique_id": "u",
+                                                     "duration": 3, **voice}}}
+        else:
+            body = {"message": {**message, "text": text}}
+        before = len(self.wire.calls)
+        await self.dp.feed_update(self.bot, Update.model_validate({"update_id": uid, **body}))
+        return self.wire.calls[before:]
+
+    @staticmethod
+    def buttons(method):
+        markup = method.reply_markup
+        return {b.text: b.callback_data for row in markup.inline_keyboard for b in row} if markup else {}
 
 
-async def test_history_question_during_pending_input_never_saves_draft(chat):
-    await chat.send(FIRST)
-    chat.now += timedelta(days=1)
-    chat.providers["answers"]["50 на 7"] = command("append", sets=[item(50, 7, "kg")])
-    await chat.send("50 на 7")
-    before = await chat.cards()
-    question = "Сколько я делал на жиме у окна?"
-    chat.providers["answers"][question] = command("show", station="Жим у окна")
-    reply = await chat.send(question)
-    assert "60 кг × 12" in reply.text
-    assert await chat.cards() == before
+@pytest.fixture
+async def tg(uow, ogg):
+    telegram = Telegram(uow, ogg)
+    async with telegram.http:
+        yield telegram
 
 
-async def test_station_answer_completes_pending_repeat(chat):
-    await chat.send(FIRST)
-    chat.now += timedelta(days=1)
-    await chat.send("всё как тогда")
-    assert len(await chat.cards()) == 1
-    chat.providers["answers"]["Жим у окна"] = command("show", station="Жим у окна")
-    await chat.send("Жим у окна")
-    today, previous = await chat.cards()
-    assert [s["reps"] for s in today["sets"]] == [s["reps"] for s in previous["sets"]]
-    assert today["next_time"] is None
+async def test_a_message_gets_seen_typing_saved_and_one_card(tg):
+    tg.expect(said(op("add", "Жим лёжа", s(60, 12), s(70, 10, note="тяжело"))))
+    calls = await tg.send("жим лёжа 60 на 12, 70 на 10 последний тяжело", message_id=77)
+    kinds = [type(c).__name__ for c in calls]
+    assert kinds[0] == "SetMessageReaction" and calls[0].reaction[0].emoji == "👀"
+    assert calls[0].message_id == 77
+    assert "SendChatAction" in kinds and calls[kinds.index("SendChatAction")].action == "typing"
+    assert kinds[-1] == "SetMessageReaction" and calls[-1].reaction[0].emoji == "👌"
+    (card,) = [c for c in calls if isinstance(c, SendMessage)]
+    assert card.parse_mode == "HTML"
+    assert "✅ Жим лёжа: +2 подхода" in card.text
+    assert "<b>Жим лёжа</b>" in card.text and "1. 60 кг × 12" in card.text
+    assert "2. 70 кг × 10 · тяжело" in card.text and "Сегодня" in card.text
+    assert set(tg.buttons(card)) == {"↩️ Отменить", "📖 История", "📋 Упражнения"}
+
+    tg.expect(said(op("add", None, s(70, 8))))
+    calls = await tg.send("ещё 70 на 8")
+    (second,) = [c for c in calls if isinstance(c, SendMessage)]
+    (deleted,) = [c for c in calls if isinstance(c, DeleteMessage)]
+    assert deleted.message_id == 5000, "the previous card is removed from the chat"
+    assert "3. 70 кг × 8" in second.text
 
 
-async def test_sparse_repeat_from_provider_needs_confirmation_for_other_sets(chat):
-    await chat.send(FIRST)
-    chat.now += timedelta(days=1)
-    menu = await chat.send("/history")
-    await chat.send(data=chat.button(menu, "Жим у окна"))
-    phrase = "В последнем девять"
-    chat.providers["answers"][phrase] = command("repeat", sets=[item(reps=9, position=-1)])
-    prompt = await chat.send(phrase)
-    assert "Остальные подходы" in prompt.text
-    assert len(await chat.cards()) == 1
-    await chat.send("да")
-    assert [s["reps"] for s in (await chat.cards())[0]["sets"]] == [12, 10, 9]
+async def test_buttons_edit_their_message_and_fall_back_to_a_new_card(tg):
+    tg.expect(said(op("add", "Жим", s(60, 12))))
+    await tg.send("жим 60 на 12")
+    card = tg.wire.sent()[-1]
+    calls = await tg.send(data=tg.buttons(card)["↩️ Отменить"], message_id=5000)
+    assert any(isinstance(c, AnswerCallbackQuery) for c in calls)
+    (edit,) = [c for c in calls if isinstance(c, EditMessageText)]
+    assert edit.message_id == 5000 and "Отменено добавление в «Жим»" in edit.text
+    assert not [c for c in calls if isinstance(c, SendMessage)]
+
+    tg.wire.edit_error = "Bad Request: message can't be edited"
+    calls = await tg.send(data=tg.buttons(card)["📋 Упражнения"], message_id=5000)
+    (sent,) = [c for c in calls if isinstance(c, SendMessage)]
+    (deleted,) = [c for c in calls if isinstance(c, DeleteMessage)]
+    assert "Пока нет ни одной записи" in sent.text and deleted.message_id == 5000
+
+    tg.wire.edit_error = "Bad Request: message is not modified"
+    calls = await tg.send(data=tg.buttons(card)["📋 Упражнения"], message_id=5001)
+    assert not [c for c in calls if isinstance(c, SendMessage)]
 
 
-async def test_stranger_is_denied_until_admin_allows_and_after_deny(chat):
-    friend = chat.owner + 7
-    denied = await chat.send(FIRST, owner=friend)
-    assert str(friend) in denied.text and "закрытый" in denied.text
-    await chat.send(voice={}, owner=friend)
-    assert chat.telegram.downloads == []
-    assert not await chat.cards(friend) and chat.providers["texts"] == []
+async def test_clarifying_question_buttons_and_voice_transcript(tg):
+    tg.app.today = date(2026, 3, 10)
+    tg.expect(said(op("add", "Жим", s(60, 10)), op("add", "Тяга", s(45, 12))))
+    await tg.send("жим и тяга")
+    tg.now += timedelta(days=1)
+    tg.transcript = "шестьдесят на двенадцать"
+    tg.expect(said(op("add", None, s(60, 12))))
+    uid = next(tg.ids)
+    calls = await tg.send(voice={"file_size": len(tg.wire.voice)}, uid=uid)
+    (question,) = [c for c in calls if isinstance(c, SendMessage)]
+    assert question.text.startswith("❓ Для какого упражнения?")
+    assert "🎙 <i>«шестьдесят на двенадцать»</i>" in question.text
+    options = tg.buttons(question)
+    assert set(options) == {"Жим", "Тяга", "✖️ Отмена"}
+    assert tg.stt_calls == 1 and len(tg.wire.of(GetFile)) == 1
 
-    reply = await chat.send(FIRST)
-    edit = chat.button(reply, "Исправить")
-    assert await chat.send(data=edit, owner=friend) is None  # buttons are ignored silently
+    await tg.send(voice={"file_size": len(tg.wire.voice)}, uid=uid)
+    assert tg.stt_calls == 1 and len(tg.wire.of(GetFile)) == 1, "a redelivery is not transcribed"
 
-    assert "может пользоваться" in (await chat.send(f"/allow {friend}")).text
-    assert "уже есть" in (await chat.send(f"/allow {friend}")).text
-    assert str(friend) in (await chat.send("/users")).text
-    await chat.send(FIRST, owner=friend)
-    assert len(await chat.cards(friend)) == 1
+    calls = await tg.send(data=options["Тяга"], message_id=5001)
+    (edit,) = [c for c in calls if isinstance(c, EditMessageText)]
+    assert "<b>Тяга</b>" in edit.text and "1. 60 кг × 12" in edit.text
 
-    assert "только администратору" in (await chat.send(f"/allow {friend + 1}", owner=friend)).text
-    assert "закрытый" in (await chat.send(FIRST, owner=friend + 1)).text
 
-    assert "закрыт" in (await chat.send(f"/deny {friend}")).text
-    assert "закрытый" in (await chat.send(FIRST, owner=friend)).text
-    assert "не было" in (await chat.send(f"/deny {friend}")).text
-    assert "администратор" in (await chat.send(f"/deny {chat.owner}")).text
-    assert "Использование" in (await chat.send("/allow vasya")).text
+async def test_voice_limits_and_unsupported_input_never_reach_the_model(tg):
+    calls = await tg.send(voice={"duration": 120})
+    assert [c.text for c in calls if isinstance(c, SendMessage)] == [VOICE_FAILED]
+    assert not tg.wire.of(GetFile) and tg.stt_calls == 0
+    calls = await tg.send("/frobnicate")
+    assert [c.text for c in calls if isinstance(c, SendMessage)] == [UNKNOWN_COMMAND]
+    update = {"message": {"chat": {"id": tg.owner, "type": "private"},
+                          "from": {"id": tg.owner, "is_bot": False, "first_name": "А"},
+                          "date": int(tg.now.timestamp()), "message_id": 9,
+                          "sticker": {"file_id": "s", "file_unique_id": "s", "type": "regular",
+                                      "width": 1, "height": 1, "is_animated": False,
+                                      "is_video": False}}}
+    await tg.dp.feed_update(tg.bot, Update.model_validate({"update_id": next(tg.ids), **update}))
+    assert tg.wire.sent()[-1].text == UNSUPPORTED
+    assert tg.app.interpreter.calls == []
+
+
+async def test_commands_open_views_and_undo(tg):
+    tg.expect(said(op("add", "Жим", s(60, 12))))
+    await tg.send("жим")
+    await tg.send("/today")
+    assert "Сегодня" in tg.wire.sent()[-1].text and "• Жим: 60×12" in tg.wire.sent()[-1].text
+    await tg.send("/exercises")
+    assert "Мои упражнения" in tg.wire.sent()[-1].text
+    await tg.send("/undo")
+    assert "Отменено добавление" in tg.wire.sent()[-1].text
+    await tg.send("/start")
+    assert "Арнольд" in tg.wire.sent()[-1].text and "/today" in tg.wire.sent()[-1].text
+
+
+async def test_coach_answers_stay_in_history_as_plain_text(tg):
+    answer = "\n".join(["Совет **номер** " + "а" * 80] * 60)
+    tg.app.coach.replies.append(CoachReply(answer))
+    tg.expect(said(coach=True))
+    calls = await tg.send("как прогрессировать?")
+    parts = [c for c in calls if isinstance(c, SendMessage)]
+    assert len(parts) == 2 and all(p.parse_mode is None for p in parts)
+    assert "".join(p.text for p in parts).replace("\n", "") == answer.replace("\n", "")
+    assert calls[-1].reaction == []
+    tg.expect(said(op("add", "Жим", s(60, 12))))
+    calls = await tg.send("жим")
+    assert not [c for c in calls if isinstance(c, DeleteMessage)], "coach answers are kept"
+
+
+async def test_access_is_closed_until_an_admin_allows(tg):
+    stranger = new_owner()
+    calls = await tg.send("привет", owner=stranger)
+    assert [c.text for c in calls if isinstance(c, SendMessage)] == [
+        f"Это закрытый бот. Ваш Telegram ID: {stranger}\n"
+        "Отправьте его администратору, чтобы получить доступ."
+    ]
+    await tg.send(f"/allow {stranger}")
+    assert tg.wire.sent()[-1].text == f"Готово: {stranger} может пользоваться ботом."
+    await tg.send(f"/allow {stranger}", owner=stranger)
+    assert tg.wire.sent()[-1].text == "Эта команда доступна только администратору."
+    await tg.send("/users")
+    assert str(stranger) in tg.wire.sent()[-1].text
+    await tg.send(f"/deny {stranger}")
+    assert "закрыт" in tg.wire.sent()[-1].text
+    await tg.send("/allow abc")
+    assert tg.wire.sent()[-1].text.startswith("Использование: /allow")
+    calls = await tg.send("жим", group=True)
+    assert calls == []
+
+
+async def test_old_buttons_and_unexpected_errors_still_answer(tg):
+    calls = await tg.send(data="g:20260105:v:1:1", message_id=4000)
+    (edit,) = [c for c in calls if isinstance(c, EditMessageText)]
+    assert "Эта кнопка устарела" in edit.text
+    tg.expect(RuntimeError("boom"))
+    await tg.send("жим")
+    assert tg.wire.sent()[-1].text == FAILED
+
+
+async def test_user_text_is_escaped_in_html_cards(tg):
+    tg.expect(said(op("add", "<b>Жим</b> & co", s(60, 12, note="<i>"))))
+    await tg.send("жим")
+    text = tg.wire.sent()[-1].text
+    assert "&lt;b&gt;Жим&lt;/b&gt; &amp; co" in text and "· &lt;i&gt;" in text
+
+
+async def test_command_menu_is_published_for_users_and_admins():
+    wire = Wire()
+    async with Bot("123456:local-test", session=wire) as bot:
+        await publish_commands(bot, frozenset({2, 1}))
+    calls = wire.of(SetMyCommands)
+    assert calls[0].scope.type == "all_private_chats" and calls[0].commands == USER_COMMANDS
+    assert [c.scope.chat_id for c in calls[1:]] == [1, 2]
+    assert {c.command for c in ADMIN_COMMANDS} >= {"allow", "deny", "users", "today", "undo"}
+
+
+def test_formatting_helpers():
+    assert set_line(1, WorkoutSet(reps=12, kg=22.5)) == "1. 22,5 кг × 12"
+    assert set_line(2, WorkoutSet(reps=10, kg=20, load=LoadKind.PER_HAND, rir=2)) == (
+        "2. 20 кг на руку × 10 · RIR 2"
+    )
+    assert set_line(3, WorkoutSet(reps=8, load=LoadKind.BODYWEIGHT)) == "3. свой вес × 8"
+    assert compact((WorkoutSet(reps=12, kg=60), WorkoutSet(reps=10, kg=70))) == "60×12 · 70×10"
+    assert compact((WorkoutSet(reps=10, kg=20, load=LoadKind.PER_SIDE),)) == "20×10 (на сторону)"
+    assert compact((WorkoutSet(reps=12, load=LoadKind.BODYWEIGHT),) * 2) == "свой вес × 12 · 12"
+    assert compact(()) == "только заметка"
+    today = date(2026, 3, 10)
+    assert day_label(today, today) == "Сегодня · вт, 10 мар"
+    assert day_label(date(2026, 3, 9), today) == "Вчера · пн, 9 мар"
+    assert day_label(date(2025, 12, 31), today) == "Ср, 31 дек 2025"
+    assert split("а" * 10 + "\n" + "б" * 10, 12) == ["а" * 10, "б" * 10]
+    assert split("x\n\n", 5) == ["x"]
+
+
+def test_callback_payloads_round_trip_and_stay_small():
+    for data, action in [
+        (UndoData(rev=123456789).pack(), Undo(123456789)),
+        (ExerciseData(ex=5, day=20260310).pack(), OpenExercise(5, date(2026, 3, 10))),
+        (ExerciseData(ex=5).pack(), OpenExercise(5, None)),
+        (RepeatData(ex=7).pack(), RepeatLast(7)),
+        (HistoryData(ex=7, off=10).pack(), OpenHistory(7, 10)),
+        (OptionData(pid="a1b2c3", i=2).pack(), ChooseOption("a1b2c3", 2)),
+        ("l:16", ListExercises(16)),
+    ]:
+        assert decode(data) == action and len(data.encode()) <= 64
+    for legacy in ["g:20260105:v:1:1", "", None, "x:abc", "u:1:2:3"]:
+        assert decode(legacy) == Refresh()

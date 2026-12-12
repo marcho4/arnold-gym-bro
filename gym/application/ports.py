@@ -1,0 +1,188 @@
+"""Interfaces the use cases need from storage, language models and speech recognition.
+
+Infrastructure adapters implement these; the application never imports them.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any, Protocol
+
+from ..domain.workout import Entry, Exercise, Operation, Revision
+from .commands import InterpretContext, Interpretation
+from .state import ChatState
+
+MAX_VOICE_BYTES = 8 * 1024 * 1024
+MAX_VOICE_SECONDS = 90
+
+
+class ServiceError(Exception):
+    """An external service failed; the user can simply try again."""
+
+
+class InterpreterError(ServiceError):
+    pass
+
+
+class CoachError(ServiceError):
+    pass
+
+
+class SpeechError(ServiceError):
+    pass
+
+
+@dataclass
+class CoachMemory:
+    profile: dict[str, Any] = field(default_factory=dict)
+    turns: list[dict[str, str]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class HistoryQuery:
+    start: date
+    end: date
+    exercise: str | None = None
+    offset: int = 0
+
+
+HistorySearch = Callable[[HistoryQuery], Awaitable[dict[str, Any]]]
+
+
+@dataclass(frozen=True)
+class CoachContext:
+    today: date
+    profile: dict[str, Any]
+    conversation: list[dict[str, str]]
+    history: list[dict[str, Any]]
+    history_scope: dict[str, Any]
+    metrics: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class CoachReply:
+    answer: str
+    profile_updates: dict[str, Any] = field(default_factory=dict)
+
+
+class JournalRepository(Protocol):
+    async def exercises(self, user_id: int) -> list[tuple[Exercise, date | None]]:
+        """Every exercise with its latest active date, most recent first."""
+
+    async def exercise(self, user_id: int, exercise_id: int) -> Exercise | None: ...
+
+    async def create_exercise(self, user_id: int, name: str) -> Exercise: ...
+
+    async def entry(self, user_id: int, exercise_id: int, day: date) -> Entry | None:
+        """The entry for one exercise and date, including a deleted tombstone."""
+
+    async def entry_by_id(self, user_id: int, entry_id: int) -> Entry | None: ...
+
+    async def previous_entry(self, user_id: int, exercise_id: int, before: date) -> Entry | None:
+        """The latest active entry with sets strictly before ``before``."""
+
+    async def day_entries(self, user_id: int, day: date) -> list[Entry]: ...
+
+    async def history(
+        self,
+        user_id: int,
+        exercise_id: int | None = None,
+        *,
+        limit: int,
+        offset: int = 0,
+        until: date | None = None,
+    ) -> list[Entry]:
+        """Active entries, newest first."""
+
+    async def save(
+        self, user_id: int, entry: Entry, operation: Operation, before: dict[str, Any] | None
+    ) -> int:
+        """Persist the entry with a new revision; returns the revision id."""
+
+    async def revision(self, user_id: int, revision_id: int) -> Revision | None: ...
+
+    async def recent_revisions(self, user_id: int, limit: int) -> list[Revision]:
+        """Newest revisions that are neither undone nor undo operations."""
+
+    async def mark_undone(self, revision_id: int) -> None: ...
+
+    async def search(
+        self, user_id: int, query: HistoryQuery, limit: int
+    ) -> list[Entry]:
+        """Active entries in a date range, oldest first, for read-only analysis."""
+
+
+class ChatStateRepository(Protocol):
+    async def get(self, user_id: int) -> ChatState: ...
+
+    async def save(self, user_id: int, state: ChatState) -> None: ...
+
+
+class CoachMemoryRepository(Protocol):
+    async def get(self, user_id: int) -> CoachMemory: ...
+
+    async def save(self, user_id: int, memory: CoachMemory) -> None: ...
+
+
+class EventLog(Protocol):
+    async def add(self, user_id: int, kind: str, properties: dict[str, Any]) -> None: ...
+
+
+class UpdateLog(Protocol):
+    """Telegram updates already handled, so a redelivered one is not applied twice."""
+
+    async def get(self, update_id: int, user_id: int) -> dict[str, Any] | None: ...
+
+    async def put(self, update_id: int, user_id: int, result: dict[str, Any]) -> None: ...
+
+
+class AccessRepository(Protocol):
+    async def contains(self, user_id: int) -> bool: ...
+
+    async def add(self, user_id: int, added_by: int) -> bool: ...
+
+    async def remove(self, user_id: int) -> bool: ...
+
+    async def all(self) -> list[int]: ...
+
+
+class UnitOfWork(Protocol):
+    """One database transaction. Commits on a clean exit, rolls back on an error."""
+
+    journal: JournalRepository
+    chat: ChatStateRepository
+    coach: CoachMemoryRepository
+    events: EventLog
+    updates: UpdateLog
+    access: AccessRepository
+
+    async def lock_user(self, user_id: int) -> None:
+        """Serialize every write of one user; creates the user on first contact."""
+
+    def savepoint(self) -> AbstractAsyncContextManager[None]:
+        """Writes inside are undone if the block raises; the transaction goes on."""
+
+    async def __aenter__(self) -> UnitOfWork: ...
+
+    async def __aexit__(self, *exc: object) -> None: ...
+
+
+class UnitOfWorkFactory(Protocol):
+    def __call__(self, *, read_only: bool = False) -> UnitOfWork: ...
+
+
+class Interpreter(Protocol):
+    async def interpret(self, text: str, context: InterpretContext) -> Interpretation: ...
+
+
+class Coach(Protocol):
+    async def reply(
+        self, text: str, context: CoachContext, search: HistorySearch
+    ) -> CoachReply: ...
+
+
+class SpeechToText(Protocol):
+    async def transcribe(self, audio: bytes) -> str: ...

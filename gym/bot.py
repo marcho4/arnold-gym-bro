@@ -7,10 +7,12 @@ from .config import Settings
 
 
 async def main() -> None:
-    # Imported here so tests can swap aiogram.Bot before the transport loads.
-    from .telegram.app import BotApplication
+    # aiogram.Bot is looked up at call time so the smoke test can swap the transport.
+    import aiogram
 
-    await BotApplication(Settings.load()).run()
+    from .app import run
+
+    await run(Settings.load(), aiogram.Bot)
 
 
 if __name__ == "__main__":

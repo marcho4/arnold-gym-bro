@@ -9,7 +9,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from gym.config import database_url
-from gym.db import Entry, Event, Station, User
+from gym.infrastructure.db.tables import (
+    EntryRow as Entry,
+    EventRow as Event,
+    StationRow as Station,
+    UserRow as User,
+)
 
 
 PILOT_SQL = (Path(__file__).resolve().parents[1] / "sql" / "pilot.sql").read_text()

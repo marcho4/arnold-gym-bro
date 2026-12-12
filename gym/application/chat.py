@@ -1,0 +1,556 @@
+"""The conversation: messages and button presses become journal changes and views.
+
+Model calls run outside transactions. Each update is then handled in one
+transaction that writes the journal, the chat state, the analytics events and the
+handled-update record together, so a redelivered update is never applied twice.
+"""
+
+from __future__ import annotations
+
+import logging
+import secrets
+from dataclasses import replace
+from datetime import date
+from typing import Any
+
+from ..domain.errors import DomainError
+from ..domain.workout import Entry, Operation as Op
+from .coach import CoachService
+from .commands import Action, EntryBrief, Interpretation, InterpretContext, Operation, PendingBrief
+from .journal import Change, JournalService, NeedExercise, NeedFocus
+from .ports import CoachError, Interpreter, InterpreterError, UnitOfWork, UnitOfWorkFactory
+from .state import ChatState, Focus, Pending
+from .views import (
+    CancelPending,
+    CardView,
+    ChooseOption,
+    EntryView,
+    ExerciseItem,
+    ExercisesView,
+    HelpView,
+    HistoryView,
+    ListExercises,
+    MessageView,
+    OpenDay,
+    OpenExercise,
+    OpenHistory,
+    Outcome,
+    QuestionView,
+    Refresh,
+    RepeatLast,
+    Undo,
+    UserAction,
+    View,
+)
+
+log = logging.getLogger(__name__)
+
+EXERCISES_PAGE = 8
+HISTORY_PAGE = 5
+MAX_OPTIONS = 6
+MAX_PENDING_MESSAGES = 5
+MAX_EXERCISE_NAMES = 300
+COACH_REPLY_CONTEXT = 800
+CANCEL_WORDS = frozenset({"отмена", "отменить", "стоп", "нет", "не надо", "забудь"})
+
+NOT_UNDERSTOOD = (
+    "Не понял, что записать. Например: «жим лёжа 60 на 12, 70 на 10». "
+    "Вопрос тренеру можно задать обычным текстом."
+)
+FAILED = "Не получилось разобрать сообщение. Повторите, пожалуйста."
+COACH_FAILED = "Тренер сейчас не отвечает. Повторите вопрос чуть позже."
+STALE_BUTTON = "Эта кнопка устарела. Вот актуальная карточка."
+STALE_QUESTION = "Этот вопрос уже неактуален."
+
+EVENT_OF = {
+    Op.APPEND: "entry_saved",
+    Op.REPEAT: "entry_saved",
+    Op.EDIT: "entry_corrected",
+    Op.DELETE: "entry_deleted",
+    Op.UNDO: "entry_undone",
+}
+
+
+def _normal(text: str) -> str:
+    return " ".join(text.casefold().strip(" .!?…").split())
+
+
+def _brief(entry: Entry | None) -> EntryBrief | None:
+    if entry is None:
+        return None
+    return EntryBrief(
+        exercise=entry.exercise.name,
+        date=entry.date,
+        sets=tuple(entry.sets),
+        session_note=entry.session_note,
+        plan=entry.plan,
+    )
+
+
+class _Replayed(Exception):
+    """Another delivery of the same update already finished."""
+
+
+class ChatService:
+    def __init__(
+        self,
+        uow: UnitOfWorkFactory,
+        interpreter: Interpreter,
+        journal: JournalService,
+        coach: CoachService,
+    ):
+        self.uow, self.interpreter, self.journal, self.coach = uow, interpreter, journal, coach
+
+    # Entry points used by the transport.
+
+    async def help(self) -> Outcome:
+        return Outcome((HelpView(),))
+
+    async def replay(self, update_id: int, user_id: int, today: date) -> Outcome | None:
+        """The answer to an update that was already handled, rebuilt from current data."""
+        async with self.uow(read_only=True) as uow:
+            saved = await uow.updates.get(update_id, user_id)
+            if saved is None:
+                return None
+            views: list[View] = []
+            if saved.get("failure"):
+                views.append(MessageView(saved["failure"], live=True))
+            elif saved.get("journal", True):
+                state = (await uow.chat.get(user_id)).for_day(today)
+                views.append(await self._card(uow, user_id, today, state.focus))
+            if saved.get("coach"):
+                views.append(MessageView(saved["coach"]))
+        return Outcome(tuple(views))
+
+    async def handle_text(
+        self,
+        update_id: int,
+        user_id: int,
+        text: str,
+        today: date,
+        *,
+        source: str = "text",
+        transcript: str | None = None,
+    ) -> Outcome:
+        replayed = await self.replay(update_id, user_id, today)
+        if replayed is not None:
+            return replayed
+        text = text.strip()
+        async with self.uow(read_only=True) as uow:
+            state = (await uow.chat.get(user_id)).for_day(today)
+            cancel = state.pending is not None and _normal(text) in CANCEL_WORDS
+            if not cancel:
+                context = await self._context(uow, user_id, state, today)
+        if cancel:
+            return await self.handle_action(update_id, user_id, CancelPending(), today)
+        try:
+            understood = await self.interpreter.interpret(text, context)
+        except InterpreterError as error:
+            log.info("interpret_failed update_id=%d error=%s", update_id, type(error).__name__)
+            return await self.fail(update_id, user_id, today, FAILED, source)
+        return await self._execute(update_id, user_id, today, text, understood, source, transcript)
+
+    async def handle_action(
+        self, update_id: int, user_id: int, action: UserAction, today: date, *, source="button"
+    ) -> Outcome:
+        if isinstance(action, ListExercises):
+            async with self.uow(read_only=True) as uow:
+                return Outcome((await self._exercises(uow, user_id, today, action.offset),))
+        if isinstance(action, (OpenDay, Refresh)):
+            async with self.uow(read_only=True) as uow:
+                state = (await uow.chat.get(user_id)).for_day(today)
+                if isinstance(action, OpenDay):
+                    card = await self._card(uow, user_id, today, None, day=action.date or today)
+                else:
+                    card = await self._card(uow, user_id, today, state.focus, warning=STALE_BUTTON)
+                return Outcome((card,))
+        replayed = await self.replay(update_id, user_id, today)
+        if replayed is not None:
+            return replayed
+        if isinstance(action, RepeatLast):
+            repeat = Operation(Action.REPEAT, exercise_id=action.exercise_id, date=today)
+            return await self._execute(
+                update_id, user_id, today, "", Interpretation(operations=(repeat,)), source, None
+            )
+        if isinstance(action, ChooseOption):
+            return await self._choose(update_id, user_id, action, today)
+        try:
+            async with self.uow() as uow:
+                await self._begin(uow, update_id, user_id)
+                state = (await uow.chat.get(user_id)).for_day(today)
+                outcome = await self._act(uow, update_id, user_id, action, today, state, source)
+                await uow.chat.save(user_id, state)
+                await uow.updates.put(update_id, user_id, {"journal": True})
+            return outcome
+        except _Replayed:
+            return await self.replay(update_id, user_id, today) or Outcome(())
+
+    async def fail(self, update_id: int, user_id: int, today: date, message: str, source: str):
+        """Tell the user an input could not be handled, once per update."""
+        try:
+            async with self.uow() as uow:
+                await self._begin(uow, update_id, user_id)
+                await self._event(uow, user_id, "processing_failed", update_id, today, today,
+                                  reason=message, input_type=source)
+                await uow.updates.put(update_id, user_id, {"journal": False, "failure": message})
+        except _Replayed:
+            return await self.replay(update_id, user_id, today) or Outcome(())
+        return Outcome((MessageView(message, live=True),))
+
+    async def swap_live_message(self, user_id: int, message_id: int) -> int | None:
+        """Remember the newest working message; returns the one it replaces."""
+        async with self.uow() as uow:
+            await uow.lock_user(user_id)
+            state = await uow.chat.get(user_id)
+            previous, state.live_message_id = state.live_message_id, message_id
+            await uow.chat.save(user_id, state)
+        return previous if previous != message_id else None
+
+    # Message handling.
+
+    async def _execute(
+        self,
+        update_id: int,
+        user_id: int,
+        today: date,
+        text: str,
+        understood: Interpretation,
+        source: str,
+        transcript: str | None,
+    ) -> Outcome:
+        views: list[View] = []
+        saved = False
+        journal = bool(understood.operations or understood.question or not understood.coach)
+        if journal:
+            try:
+                async with self.uow() as uow:
+                    await self._begin(uow, update_id, user_id)
+                    state = (await uow.chat.get(user_id)).for_day(today)
+                    view, saved = await self._journal(
+                        uow, update_id, user_id, today, text, understood, source, transcript, state
+                    )
+                    views.append(view)
+                    state.coach_spoke_last = False
+                    await uow.chat.save(user_id, state)
+                    await uow.updates.put(update_id, user_id, {"journal": True})
+            except _Replayed:
+                return await self.replay(update_id, user_id, today) or Outcome(())
+        if understood.coach:
+            views.append(await self._coach(update_id, user_id, text, today, source))
+        return Outcome(tuple(views), saved)
+
+    async def _journal(
+        self, uow, update_id, user_id, today, text, understood, source, transcript, state
+    ) -> tuple[View, bool]:
+        messages = [*(state.pending.messages if state.pending else []), text]
+        messages = [m for m in messages if m][-MAX_PENDING_MESSAGES:]
+        if not understood.operations:
+            if not understood.question:
+                return MessageView(NOT_UNDERSTOOD, live=True), False
+            state.pending = Pending(
+                id=secrets.token_hex(3),
+                messages=messages,
+                question=understood.question,
+                options=[o for o in understood.options if o][:MAX_OPTIONS],
+                created_on=today,
+            )
+            await self._event(uow, user_id, "clarification_requested", update_id, today, today,
+                              input_type=source)
+            return self._question(state.pending, transcript), False
+        try:
+            async with uow.savepoint():
+                results = await self.journal.apply(
+                    uow, user_id, understood.operations, today=today, focus=state.focus
+                )
+        except NeedFocus as need:
+            recent = [exercise for exercise, _ in await uow.journal.exercises(user_id)][:4]
+            state.pending = Pending(
+                id=secrets.token_hex(3),
+                messages=messages,
+                question="Для какого упражнения?",
+                options=[exercise.name for exercise in recent],
+                created_on=today,
+                operations=[op.to_dict() for op in understood.operations],
+                choice_index=need.index,
+                choice_ids=[exercise.id for exercise in recent],
+            )
+            await self._event(uow, user_id, "clarification_requested", update_id, today, today,
+                              input_type=source)
+            return self._question(state.pending, transcript), False
+        except NeedExercise as need:
+            candidates = need.candidates[: MAX_OPTIONS - 1]
+            options = [exercise.name for exercise in candidates]
+            ids: list[int | None] = [exercise.id for exercise in candidates]
+            if need.allow_new:
+                options.append(f"Новое: {need.name}")
+                ids.append(None)
+            state.pending = Pending(
+                id=secrets.token_hex(3),
+                messages=messages,
+                question=f"Какое упражнение — «{need.name}»?",
+                options=options,
+                created_on=today,
+                operations=[op.to_dict() for op in understood.operations],
+                choice_index=need.index,
+                choice_ids=ids,
+                new_name=need.name,
+            )
+            await self._event(uow, user_id, "clarification_requested", update_id, today, today,
+                              input_type=source)
+            return self._question(state.pending, transcript), False
+        except DomainError as error:
+            # The savepoint dropped every change: the whole message is rejected.
+            state.pending = None
+            card = await self._card(
+                uow, user_id, today, state.focus, warning=str(error), transcript=transcript
+            )
+            return card, False
+        state.pending = None
+        changes = [result for result in results if isinstance(result, Change)]
+        for result in results:
+            if isinstance(result, Change):
+                await self._change_event(uow, update_id, user_id, today, result, source)
+                state.focus = Focus(result.entry.exercise.id, result.entry.date, today)
+            else:
+                await self._event(uow, user_id, "history_requested", update_id, today, today,
+                                  station_id=result.exercise.id, input_type=source)
+                state.focus = Focus(result.exercise.id, result.date, today)
+        card = await self._card(
+            uow, user_id, today, state.focus,
+            notices=[change.notice for change in changes],
+            touched={change.entry.id for change in changes},
+            transcript=transcript,
+        )
+        return card, bool(changes)
+
+    async def _coach(self, update_id, user_id, text, today, source) -> View:
+        try:
+            reply = await self.coach.reply(user_id, text, today)
+        except CoachError as error:
+            log.info("coach_failed update_id=%d error=%s", update_id, type(error).__name__)
+            async with self.uow() as uow:
+                await uow.lock_user(user_id)
+                saved = await uow.updates.get(update_id, user_id)
+                if saved is None:
+                    await self._event(uow, user_id, "processing_failed", update_id, today, today,
+                                      reason=COACH_FAILED, input_type=source)
+                    await uow.updates.put(update_id, user_id, {"journal": False,
+                                                               "failure": COACH_FAILED})
+            return MessageView(COACH_FAILED, live=True)
+        async with self.uow() as uow:
+            await uow.lock_user(user_id)
+            saved = await uow.updates.get(update_id, user_id)
+            if saved is not None and saved.get("coach"):
+                return MessageView(saved["coach"])
+            await self.coach.remember(uow, user_id, text, reply)
+            state = await uow.chat.get(user_id)
+            state.coach_spoke_last = True
+            await uow.chat.save(user_id, state)
+            await self._event(uow, user_id, "coach_answered", update_id, today, today,
+                              input_type=source)
+            await uow.updates.put(
+                update_id, user_id, {"journal": False, **(saved or {}), "coach": reply.answer}
+            )
+        return MessageView(reply.answer)
+
+    async def _choose(self, update_id, user_id, action: ChooseOption, today) -> Outcome:
+        async with self.uow(read_only=True) as uow:
+            state = (await uow.chat.get(user_id)).for_day(today)
+            pending = state.pending
+            if pending is None or pending.id != action.pending_id or not (
+                0 <= action.index < len(pending.options)
+            ):
+                card = await self._card(uow, user_id, today, state.focus, warning=STALE_QUESTION)
+                return Outcome((card,))
+        answer = pending.options[action.index]
+        if not pending.operations:
+            # A ready answer the model suggested: exactly as if the user typed it.
+            return await self.handle_text(update_id, user_id, answer, today, source="button")
+        operations = [Operation.from_dict(data) for data in pending.operations]
+        chosen = pending.choice_ids[action.index]
+        target = operations[pending.choice_index]
+        operations[pending.choice_index] = (
+            replace(target, exercise_id=chosen) if chosen is not None
+            else replace(target, exercise=pending.new_name, new_exercise=True)
+        )
+        understood = Interpretation(operations=tuple(operations))
+        return await self._execute(update_id, user_id, today, answer, understood, "button", None)
+
+    # Button actions that run inside one transaction.
+
+    async def _act(self, uow, update_id, user_id, action, today, state: ChatState, source):
+        if isinstance(action, Undo):
+            try:
+                change = await self.journal.undo(uow, user_id, action.revision_id)
+            except DomainError as error:
+                return Outcome((await self._card(uow, user_id, today, state.focus,
+                                                 warning=str(error)),))
+            state.pending = None
+            state.focus = Focus(change.entry.exercise.id, change.entry.date, today)
+            await self._change_event(uow, update_id, user_id, today, change, source)
+            card = await self._card(uow, user_id, today, state.focus, notices=[change.notice],
+                                    touched={change.entry.id})
+            return Outcome((card,), saved=True)
+        if isinstance(action, CancelPending):
+            notice = "Ввод отменён." if state.pending else "Отменять нечего."
+            state.pending = None
+            return Outcome((await self._card(uow, user_id, today, state.focus, notices=[notice]),))
+        if isinstance(action, (OpenExercise, OpenHistory)):
+            exercise = await uow.journal.exercise(user_id, action.exercise_id)
+            if exercise is None:
+                view = await self._exercises(uow, user_id, today, 0, "Упражнение не найдено.")
+                return Outcome((view,))
+            await self._event(uow, user_id, "history_requested", update_id, today, today,
+                              station_id=exercise.id, input_type=source)
+            day = getattr(action, "date", None) or today
+            state.focus = Focus(exercise.id, min(day, today), today)
+            if isinstance(action, OpenExercise):
+                return Outcome((await self._card(uow, user_id, today, state.focus),))
+            offset = max(0, action.offset)
+            entries = await uow.journal.history(
+                user_id, exercise.id, limit=HISTORY_PAGE + 1, offset=offset
+            )
+            return Outcome((HistoryView(
+                today=today,
+                exercise_id=exercise.id,
+                exercise=exercise.name,
+                entries=tuple(EntryView.of(entry) for entry in entries[:HISTORY_PAGE]),
+                offset=offset,
+                page_size=HISTORY_PAGE,
+                has_more=len(entries) > HISTORY_PAGE,
+            ),))
+        raise ValueError(f"unsupported action {action!r}")
+
+    # Building blocks.
+
+    async def _begin(self, uow: UnitOfWork, update_id: int, user_id: int) -> None:
+        await uow.lock_user(user_id)
+        if await uow.updates.get(update_id, user_id) is not None:
+            raise _Replayed()
+
+    async def _context(self, uow, user_id, state: ChatState, today) -> InterpretContext:
+        exercises = [exercise for exercise, _ in await uow.journal.exercises(user_id)]
+        focused = None
+        if state.focus:
+            focused = await uow.journal.exercise(user_id, state.focus.exercise_id)
+        focus_entry = previous = None
+        if focused:
+            focus_entry = await uow.journal.entry(user_id, focused.id, state.focus.date)
+            if focus_entry is not None and not focus_entry.active:
+                focus_entry = None
+            previous = await uow.journal.previous_entry(user_id, focused.id, state.focus.date)
+        day_entries = [
+            entry for entry in await uow.journal.day_entries(user_id, today)
+            if focus_entry is None or entry.id != focus_entry.id
+        ]
+        coach_reply = None
+        if state.coach_spoke_last:
+            memory = await uow.coach.get(user_id)
+            spoken = [turn["content"] for turn in memory.turns if turn.get("role") == "assistant"]
+            coach_reply = spoken[-1][:COACH_REPLY_CONTEXT] if spoken else None
+        return InterpretContext(
+            today=today,
+            exercises=tuple(exercise.name for exercise in exercises[:MAX_EXERCISE_NAMES]),
+            focus_exercise=focused.name if focused else None,
+            focus_date=state.focus.date if focused else None,
+            focus=_brief(focus_entry),
+            previous=_brief(previous),
+            day_entries=tuple(_brief(entry) for entry in day_entries),
+            pending=PendingBrief(tuple(state.pending.messages), state.pending.question)
+            if state.pending else None,
+            coach_reply=coach_reply,
+        )
+
+    async def _card(
+        self,
+        uow,
+        user_id: int,
+        today: date,
+        focus: Focus | None,
+        *,
+        day: date | None = None,
+        notices=(),
+        warning: str | None = None,
+        transcript: str | None = None,
+        touched=(),
+    ) -> CardView:
+        exercise = await uow.journal.exercise(user_id, focus.exercise_id) if focus else None
+        day = focus.date if exercise else (day or today)
+        entries = await uow.journal.day_entries(user_id, day)
+        entry = next((e for e in entries if exercise and e.exercise.id == exercise.id), None)
+        previous = (
+            await uow.journal.previous_entry(user_id, exercise.id, day) if exercise else None
+        )
+        latest = await self.journal.latest_undoable(uow, user_id)
+        visible = {e.id for e in entries} | set(touched)
+        return CardView(
+            date=day,
+            today=today,
+            exercise_id=exercise.id if exercise else None,
+            exercise=exercise.name if exercise else None,
+            entry=EntryView.of(entry) if entry else None,
+            previous=EntryView.of(previous) if previous else None,
+            others=tuple(EntryView.of(e) for e in entries if e is not entry),
+            notices=tuple(notices),
+            warning=warning,
+            undo_revision=latest.id if latest and latest.entry_id in visible else None,
+            can_repeat=bool(
+                exercise and previous and day == today and (entry is None or not entry.sets)
+            ),
+            transcript=transcript,
+        )
+
+    async def _exercises(self, uow, user_id, today, offset: int, notice: str | None = None):
+        items = await uow.journal.exercises(user_id)
+        offset = max(0, min(offset, max(0, len(items) - 1)))
+        offset -= offset % EXERCISES_PAGE
+        return ExercisesView(
+            today=today,
+            items=tuple(
+                ExerciseItem(exercise.id, exercise.name, last)
+                for exercise, last in items[offset: offset + EXERCISES_PAGE]
+            ),
+            offset=offset,
+            total=len(items),
+            page_size=EXERCISES_PAGE,
+            notice=notice,
+        )
+
+    @staticmethod
+    def _question(pending: Pending, transcript: str | None) -> QuestionView:
+        return QuestionView(
+            text=pending.question,
+            options=tuple(pending.options),
+            pending_id=pending.id,
+            transcript=transcript,
+        )
+
+    async def _change_event(self, uow, update_id, user_id, today, change: Change, source):
+        entry = change.entry
+        extra: dict[str, Any] = {}
+        if change.operation in (Op.APPEND, Op.REPEAT):
+            extra["copied"] = change.operation is Op.REPEAT
+        if change.operation is Op.DELETE:
+            extra["whole_entry"] = entry.deleted
+        await self._event(
+            uow, user_id, EVENT_OF[change.operation], update_id, entry.date, today,
+            station_id=entry.exercise.id,
+            entry_id=entry.id,
+            revision=entry.revision,
+            set_count=change.set_count,
+            input_type=source,
+            **extra,
+        )
+
+    @staticmethod
+    async def _event(uow, user_id, kind, update_id, training_date: date, message_date: date,
+                     **properties) -> None:
+        # training_date is the workout the event is about; message_date is the local day
+        # the user acted. They differ for backdated input («вчера …»).
+        await uow.events.add(user_id, kind, {
+            "training_date": training_date.isoformat(),
+            "message_date": message_date.isoformat(),
+            "date": training_date.isoformat(),
+            "update_id": update_id,
+            **properties,
+        })

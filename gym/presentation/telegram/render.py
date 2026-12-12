@@ -1,0 +1,277 @@
+"""Views as Telegram messages: HTML text and inline keyboards.
+
+User-supplied text (exercise names, notes, transcripts) is always escaped. Model
+answers are sent as plain text, so stray markup can never break a message.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import date, timedelta
+from html import escape
+
+from aiogram.filters.callback_data import CallbackData
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+from ...application.views import (
+    CardView,
+    EntryView,
+    ExercisesView,
+    HelpView,
+    HistoryView,
+    MessageView,
+    QuestionView,
+    View,
+)
+from ...domain.workout import LoadKind, WorkoutSet
+from .callbacks import (
+    CancelData,
+    ExerciseData,
+    HistoryData,
+    ListData,
+    OptionData,
+    RepeatData,
+    UndoData,
+    day_code,
+)
+
+MAX_TEXT = 4000
+MONTHS = ("янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек")
+WEEKDAYS = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
+SET_NOTE = 120
+LONG_NOTE = 300
+
+HELP = """<b>Арнольд — дневник тренировок и тренер</b>
+
+Пишите или диктуйте голосом прямо в зале:
+• «Жим лёжа 60 на 12, 70 на 10» — запишу подходы
+• «Ещё 70 на 8» — добавлю к текущему упражнению
+• «В последнем 9», «во втором 65» — исправлю
+• «Удали последний подход», «отмени» — уберу
+• «Как в прошлый раз» — повторю прошлую тренировку
+• «Вчера присед 100 на 5» — запишу задним числом
+
+Тренеру — обычным вопросом: «как растёт мой жим?», «составь программу на 3 дня».
+
+Вес без единицы — в кг. Уточняйте «на руку», «на сторону» или «свой вес». Ошиблись — нажмите «↩️ Отменить» под карточкой.
+
+Команды — в меню слева от поля ввода:
+/today — тренировка за сегодня
+/exercises — упражнения и история
+/undo — отменить последнее изменение
+/cancel — сбросить незаконченный ввод
+
+Голос и текст обрабатывает AI-сервис."""
+
+
+@dataclass(frozen=True)
+class Rendered:
+    text: str
+    markup: InlineKeyboardMarkup | None = None
+    html: bool = True
+
+
+def _keyboard(rows: list[list[tuple[str, CallbackData]]]) -> InlineKeyboardMarkup | None:
+    rows = [row for row in rows if row]
+    if not rows:
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=label, callback_data=data.pack()) for label, data in row]
+        for row in rows
+    ])
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def number(value: float | int | None) -> str:
+    return f"{value:g}".replace(".", ",") if value is not None else "?"
+
+
+def short_date(day: date, today: date) -> str:
+    text = f"{day.day} {MONTHS[day.month - 1]}"
+    return text if day.year == today.year else f"{text} {day.year}"
+
+
+def day_label(day: date, today: date) -> str:
+    text = f"{WEEKDAYS[day.weekday()]}, {short_date(day, today)}"
+    if day == today:
+        return f"Сегодня · {text}"
+    if day == today - timedelta(days=1):
+        return f"Вчера · {text}"
+    return text.capitalize()
+
+
+def set_line(position: int, item: WorkoutSet) -> str:
+    weight = {
+        LoadKind.KG: f"{number(item.kg)} кг",
+        LoadKind.PER_HAND: f"{number(item.kg)} кг на руку",
+        LoadKind.PER_SIDE: f"{number(item.kg)} кг на сторону",
+        LoadKind.BODYWEIGHT: "свой вес",
+    }[item.load]
+    line = f"{position}. {weight} × {item.reps}"
+    if item.rir is not None:
+        line += f" · RIR {item.rir}"
+    if item.note:
+        line += f" · {_clip(item.note, SET_NOTE)}"
+    return line
+
+
+def compact(sets: tuple[WorkoutSet, ...]) -> str:
+    """One line for a session: «60×12 · 70×10» with a shared unit named once."""
+    if not sets:
+        return "только заметка"
+    kinds = {item.load for item in sets}
+    if kinds == {LoadKind.BODYWEIGHT}:
+        return "свой вес × " + " · ".join(str(item.reps) for item in sets)
+    if len(kinds) == 1:
+        suffix = {LoadKind.PER_HAND: " (на руку)", LoadKind.PER_SIDE: " (на сторону)"}
+        return " · ".join(f"{number(i.kg)}×{i.reps}" for i in sets) + suffix.get(
+            next(iter(kinds)), ""
+        )
+    marks = {LoadKind.KG: "", LoadKind.PER_HAND: "/рука", LoadKind.PER_SIDE: "/сторона"}
+    return " · ".join(
+        f"св.вес×{i.reps}" if i.load is LoadKind.BODYWEIGHT
+        else f"{number(i.kg)}{marks[i.load]}×{i.reps}"
+        for i in sets
+    )
+
+
+def _entry_lines(entry: EntryView) -> list[str]:
+    lines = [escape(set_line(n, item)) for n, item in enumerate(entry.sets, 1)]
+    if entry.session_note:
+        lines.append(f"💬 {escape(_clip(entry.session_note, LONG_NOTE))}")
+    if entry.plan:
+        lines.append(f"🎯 В следующий раз: {escape(_clip(entry.plan, LONG_NOTE))}")
+    return lines
+
+
+def _fit(text: str) -> Rendered | None:
+    return None if len(text) <= MAX_TEXT else Rendered(
+        _clip(re.sub(r"<[^>]+>", "", text), MAX_TEXT), html=False
+    )
+
+
+def card(view: CardView) -> Rendered:
+    lines = [f"✅ {escape(notice)}" for notice in view.notices]
+    if view.warning:
+        lines.append(f"⚠️ {escape(view.warning)}")
+    if lines:
+        lines.append("")
+    lines.append(f"<b>{day_label(view.date, view.today)}</b>")
+    rows: list[list[tuple[str, CallbackData]]] = []
+    if view.exercise is not None:
+        lines += ["", f"🏋️ <b>{escape(view.exercise)}</b>"]
+        entry = view.entry
+        if entry is not None:
+            lines += _entry_lines(entry)
+        if entry is None or not entry.sets:
+            lines.append(
+                "Подходов пока нет. Скажите, например: «60 на 12»."
+                if view.date == view.today else "Подходов нет."
+            )
+        if view.previous:
+            lines.append(
+                f"<i>Прошлый раз, {short_date(view.previous.date, view.today)}: "
+                f"{escape(compact(view.previous.sets))}</i>"
+            )
+            if view.previous.plan and (entry is None or not entry.sets):
+                lines.append(f"<i>🎯 План: {escape(_clip(view.previous.plan, LONG_NOTE))}</i>")
+    if view.others:
+        lines += ["", "Ещё в этот день:" if view.exercise else "Упражнения:"]
+        lines += [f"• {escape(e.exercise)}: {escape(compact(e.sets))}" for e in view.others]
+    elif view.exercise is None:
+        lines += ["", "Записей нет. Продиктуйте упражнение и подходы: «жим лёжа 60 на 12»."]
+    if view.transcript:
+        lines += ["", f"🎙 <i>«{escape(_clip(view.transcript, LONG_NOTE))}»</i>"]
+    actions: list[tuple[str, CallbackData]] = []
+    if view.undo_revision:
+        actions.append(("↩️ Отменить", UndoData(rev=view.undo_revision)))
+    if view.can_repeat and view.exercise_id is not None:
+        actions.append(("🔁 Как в прошлый раз", RepeatData(ex=view.exercise_id)))
+    rows.append(actions)
+    if view.exercise is None:
+        rows += [
+            [(e.exercise, ExerciseData(ex=e.exercise_id, day=day_code(view.date)))]
+            for e in view.others[:8]
+        ]
+    navigation = [("📋 Упражнения", ListData(off=0))]
+    if view.exercise_id is not None:
+        navigation.insert(0, ("📖 История", HistoryData(ex=view.exercise_id, off=0)))
+    rows.append(navigation)
+    text = "\n".join(lines)
+    return _fit(text) or Rendered(text, _keyboard(rows))
+
+
+def exercises(view: ExercisesView) -> Rendered:
+    if not view.total:
+        text = "Пока нет ни одной записи. Продиктуйте упражнение и подходы: «жим лёжа 60 на 12»."
+        return Rendered(text)
+    lines = []
+    if view.notice:
+        lines += [f"⚠️ {escape(view.notice)}", ""]
+    last = view.offset + len(view.items)
+    lines.append(f"<b>📋 Мои упражнения</b> · {view.offset + 1}–{last} из {view.total}")
+    lines.append("Выберите, чтобы открыть прошлый раз и историю.")
+    today = view.today
+    rows = [
+        [(
+            f"{item.name} · {short_date(item.last_date, today)}" if item.last_date else item.name,
+            ExerciseData(ex=item.id),
+        )]
+        for item in view.items
+    ]
+    navigation = []
+    if view.offset:
+        navigation.append(("← Назад", ListData(off=max(0, view.offset - view.page_size))))
+    if last < view.total:
+        navigation.append(("Далее →", ListData(off=last)))
+    rows.append(navigation)
+    return Rendered("\n".join(lines), _keyboard(rows))
+
+
+def history(view: HistoryView) -> Rendered:
+    today = view.today
+    lines = [f"<b>📖 {escape(view.exercise)}</b>"]
+    if not view.entries:
+        lines.append("Записей нет.")
+    for entry in view.entries:
+        lines += ["", f"<b>{day_label(entry.date, today)}</b>", *_entry_lines(entry)]
+    navigation = []
+    if view.offset:
+        navigation.append((
+            "← Новее", HistoryData(ex=view.exercise_id, off=max(0, view.offset - view.page_size))
+        ))
+    if view.has_more:
+        navigation.append(("Раньше →", HistoryData(ex=view.exercise_id, off=view.offset + view.page_size)))
+    rows = [navigation, [("⬅️ К упражнению", ExerciseData(ex=view.exercise_id))]]
+    text = "\n".join(lines)
+    return _fit(text) or Rendered(text, _keyboard(rows))
+
+
+def question(view: QuestionView) -> Rendered:
+    lines = [f"❓ {escape(view.text)}"]
+    if view.transcript:
+        lines += ["", f"🎙 <i>«{escape(_clip(view.transcript, LONG_NOTE))}»</i>"]
+    rows = [[(_clip(option, 60), OptionData(pid=view.pending_id, i=i))]
+            for i, option in enumerate(view.options)]
+    rows.append([("✖️ Отмена", CancelData(pid=view.pending_id))])
+    return Rendered("\n".join(lines), _keyboard(rows))
+
+
+def render(view: View) -> Rendered:
+    if isinstance(view, CardView):
+        return card(view)
+    if isinstance(view, ExercisesView):
+        return exercises(view)
+    if isinstance(view, HistoryView):
+        return history(view)
+    if isinstance(view, QuestionView):
+        return question(view)
+    if isinstance(view, HelpView):
+        return Rendered(HELP)
+    if isinstance(view, MessageView):
+        return Rendered(view.text, html=False)
+    raise TypeError(f"unknown view {type(view).__name__}")

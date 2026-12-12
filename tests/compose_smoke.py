@@ -26,25 +26,22 @@ MIGRATION_CONFIG.set_main_option("script_location", str(PROJECT_ROOT / "alembic"
 MIGRATION_HEAD = ScriptDirectory.from_config(MIGRATION_CONFIG).get_current_head()
 
 
-def command(kg=None, reps=None):
+def operation(kg, reps, exercise=None):
     return {
-        "action": "append",
-        "training_date": None,
-        "station": "Жим сидя" if kg == 60 else None,
-        "sets": [
-            {
-                "position": None,
-                "kg": kg,
-                "reps": reps,
-                "load_kind": "kg" if kg is not None else None,
-                "rir": None,
-                "note": None,
-            }
-        ],
+        "action": "add",
+        "exercise": exercise,
+        "date": None,
+        "sets": [{"position": None, "kg": kg, "reps": reps, "load": "kg", "rir": None, "note": None}],
         "session_note": None,
-        "next_time": None,
-        "question": None,
+        "plan": None,
     }
+
+
+def understood(operations=(), question=None):
+    return {"operations": list(operations), "coach": False, "question": question, "options": []}
+
+
+ASK = understood(question="Сколько повторов?")
 
 
 async def serve():
@@ -93,6 +90,8 @@ async def serve():
                 "chat": {"id": int(data["chat_id"]), "type": "private"},
                 "text": sent[-1],
             }
+        elif method in ("setMyCommands", "setMessageReaction", "sendChatAction", "deleteMessage"):
+            result = True
         else:
             raise AssertionError(f"unexpected Telegram method: {method}")
         return web.json_response({"ok": True, "result": result})
@@ -100,30 +99,25 @@ async def serve():
     async def completion(request):
         body = await request.json()
         assert body["response_format"]["json_schema"]["strict"] is True
-        if body["response_format"]["json_schema"]["name"] == "fitness_intent_v1":
-            return web.json_response(
-                {
-                    "choices": [
-                        {"finish_reason": "stop", "message": {"content": '{"intent":"journal"}'}}
-                    ]
-                }
-            )
-        phrase = json.loads(body["messages"][1]["content"])["text"]
-        answer = {
-            "Жим сидя 60 на 10": command(60, 10),
-            "70 кг": command(70),
-            "80 кг": command(80),
-            "8 повторов": command(reps=8),
-            "6 повторов": command(reps=6),
-        }[phrase]
+        payload = json.loads(body["messages"][1]["content"])
+        phrase, pending = payload["message"], payload["context"].get("pending")
+        if phrase in ("8 повторов", "6 повторов"):
+            # The open question survived restarts: its message comes back as context.
+            kg = {"8 повторов": 70, "6 повторов": 80}[phrase]
+            assert pending["messages"] == [f"{kg} кг"], pending
+            answer = understood([operation(kg, int(phrase.split()[0]))])
+        else:
+            answer = {
+                "Жим сидя 60 на 10": understood([operation(60, 10, "Жим сидя")]),
+                "70 кг": ASK,
+                "80 кг": ASK,
+            }[phrase]
         return web.json_response(
             {
                 "choices": [
                     {
                         "finish_reason": "stop",
-                        "message": {
-                            "content": json.dumps({"commands": [answer]}, ensure_ascii=False),
-                        },
+                        "message": {"content": json.dumps(answer, ensure_ascii=False)},
                     }
                 ]
             }
@@ -209,7 +203,7 @@ def send(update_id, phrase, expected):
     assert expected in state["sent"][-1], state["sent"][-1]
 
 
-async def snapshot(expected_sets, draft_kg):
+async def snapshot(expected_sets, pending_message):
     engine = create_async_engine(database_url())
     try:
         async with engine.connect() as connection:
@@ -233,14 +227,14 @@ async def snapshot(expected_sets, draft_kg):
             assert row["revision"] == len(expected_sets)
             state = (
                 await connection.execute(
-                    text("SELECT state FROM day_dialogs WHERE user_id = :owner"), {"owner": OWNER}
+                    text("SELECT state FROM chat_states WHERE user_id = :owner"), {"owner": OWNER}
                 )
             ).scalar_one()
-            if draft_kg is None:
-                assert not state.get("draft")
+            if pending_message is None:
+                assert not state.get("pending")
             else:
-                (draft_set,) = state["draft"]["command"]["sets"]
-                assert draft_set["kg"] == draft_kg and draft_set["reps"] is None
+                assert state["pending"]["messages"] == [pending_message]
+            assert state["live_message_id"], "the live card is tracked for replacement"
     finally:
         await engine.dispose()
 
@@ -254,15 +248,15 @@ def check(phase):
     assert set(state["startup_versions"]) == {MIGRATION_HEAD}
     if phase == "initial":
         send(1001, "Жим сидя 60 на 10", "60 кг × 10")
-        send(1002, "70 кг", "повтор")
-        asyncio.run(snapshot([(60, 10)], 70))
+        send(1002, "70 кг", "Сколько повторов?")
+        asyncio.run(snapshot([(60, 10)], "70 кг"))
     elif phase == "restarted":
-        asyncio.run(snapshot([(60, 10)], 70))
+        asyncio.run(snapshot([(60, 10)], "70 кг"))
         send(1003, "8 повторов", "70 кг × 8")
-        send(1004, "80 кг", "повтор")
-        asyncio.run(snapshot([(60, 10), (70, 8)], 80))
+        send(1004, "80 кг", "Сколько повторов?")
+        asyncio.run(snapshot([(60, 10), (70, 8)], "80 кг"))
     elif phase == "recreated":
-        asyncio.run(snapshot([(60, 10), (70, 8)], 80))
+        asyncio.run(snapshot([(60, 10), (70, 8)], "80 кг"))
         send(1005, "6 повторов", "80 кг × 6")
         asyncio.run(snapshot([(60, 10), (70, 8), (80, 6)], None))
     elif phase == "migrated":

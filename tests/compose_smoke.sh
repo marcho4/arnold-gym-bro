@@ -30,4 +30,4 @@ compose exec -T smoke-wire python tests/compose_smoke.py check recreated
 compose run --rm migrate
 compose exec -T smoke-wire python tests/compose_smoke.py check migrated
 compose ps -a
-echo 'PASS: clean startup, bot restart, ordinary down/up, and migration rerun preserved card and draft.'
+echo 'PASS: clean startup, bot restart, ordinary down/up, and migration rerun preserved the card and the open question.'
