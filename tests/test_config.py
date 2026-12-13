@@ -66,3 +66,17 @@ def test_jev_model_defaults_and_overrides(monkeypatch):
     assert Settings.load().jev_model == "typesafe/jev-1.14"
     monkeypatch.setenv("JEV_MODEL", "typesafe/jev-1.13")
     assert Settings.load().jev_model == "typesafe/jev-1.13"
+
+
+def test_program_reasoning_effort_defaults_overrides_and_disable(monkeypatch):
+    monkeypatch.delenv("PROGRAM_REASONING_EFFORT", raising=False)
+    assert Settings.load().program_reasoning_effort == "xhigh"
+    monkeypatch.setenv("PROGRAM_REASONING_EFFORT", "")
+    assert Settings.load().program_reasoning_effort == "xhigh"
+    monkeypatch.setenv("PROGRAM_REASONING_EFFORT", "   ")
+    assert Settings.load().program_reasoning_effort == "xhigh"
+    monkeypatch.setenv("PROGRAM_REASONING_EFFORT", " high ")
+    assert Settings.load().program_reasoning_effort == "high"
+    for disabled in ("none", "NONE", "off", "Off", "false", "False", "0", " none "):
+        monkeypatch.setenv("PROGRAM_REASONING_EFFORT", disabled)
+        assert Settings.load().program_reasoning_effort is None

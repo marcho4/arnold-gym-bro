@@ -187,6 +187,21 @@ class SqlJournalRepository:
             .offset(max(0, offset))
         )
 
+    async def journal_span(self, user_id: int, until: date) -> tuple[date | None, int]:
+        row = (
+            await self.session.execute(
+                select(
+                    func.min(EntryRow.training_date),
+                    func.count(func.distinct(EntryRow.training_date)),
+                ).where(
+                    EntryRow.user_id == user_id,
+                    EntryRow.deleted_at.is_(None),
+                    EntryRow.training_date <= until,
+                )
+            )
+        ).one()
+        return row[0], int(row[1] or 0)
+
     async def save(
         self, user_id: int, entry: Entry, operation: Operation, before: dict[str, Any] | None
     ) -> int:
@@ -244,6 +259,26 @@ class SqlJournalRepository:
             .execution_options(populate_existing=True)
         )
         return [_revision(row) for row in rows]
+
+    async def recent_revisions_with_entries(
+        self, user_id: int, limit: int
+    ) -> list[tuple[Revision, Entry]]:
+        rows = await self.session.execute(
+            select(RevisionRow, EntryRow, StationRow)
+            .join(EntryRow, RevisionRow.entry_id == EntryRow.id)
+            .join(StationRow, EntryRow.station_id == StationRow.id)
+            .where(
+                RevisionRow.user_id == user_id,
+                EntryRow.user_id == user_id,
+                StationRow.user_id == user_id,
+                RevisionRow.undone_at.is_(None),
+                RevisionRow.operation != Operation.UNDO.value,
+            )
+            .order_by(RevisionRow.id.desc())
+            .limit(limit)
+            .execution_options(populate_existing=True)
+        )
+        return [(_revision(rev), _entry(entry, station)) for rev, entry, station in rows.all()]
 
     async def mark_undone(self, revision_id: int) -> None:
         await self.session.execute(
@@ -338,6 +373,12 @@ class SqlUpdateLog:
             )
         )
 
+    async def cleanup_updates(self, before: datetime) -> int:
+        result = await self.session.execute(
+            delete(ProcessedUpdateRow).where(ProcessedUpdateRow.created_at < before)
+        )
+        return int(result.rowcount or 0)
+
 
 class SqlAccessRepository:
     def __init__(self, session: AsyncSession):
@@ -410,12 +451,13 @@ class SqlProgramRepository:
         await self.session.flush()
         return _program(row)
 
-    async def finish(self, program_id: int, status: str, text: str | None) -> None:
-        await self.session.execute(
+    async def finish(self, program_id: int, status: str, text: str | None) -> bool:
+        result = await self.session.execute(
             update(ProgramRow)
             .where(ProgramRow.id == program_id, ProgramRow.status == "pending")
             .values(status=status, text=text, finished_at=utcnow())
         )
+        return result.rowcount > 0
 
     async def fail_pending(self) -> None:
         await self.session.execute(

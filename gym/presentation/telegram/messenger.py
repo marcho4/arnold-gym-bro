@@ -14,6 +14,27 @@ CHUNK = 3500
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 
 
+def safe_error(error: BaseException) -> str:
+    """Safe exception metadata for logs: class names and Telegram API metadata only."""
+    parts = [f"error={type(error).__name__}"]
+    if error.__cause__ is not None:
+        parts.append(f"cause={type(error.__cause__).__name__}")
+    if isinstance(error, TelegramAPIError):
+        method = getattr(error, "method", None)
+        if method is not None:
+            api_method = getattr(method, "__api_method__", None)
+            name = (
+                api_method
+                if isinstance(api_method, str) and api_method
+                else type(method).__name__
+            )
+            parts.append(f"method={name}")
+        status_code = getattr(error, "status_code", None)
+        if isinstance(status_code, int) and not isinstance(status_code, bool):
+            parts.append(f"status_code={status_code}")
+    return " ".join(parts)
+
+
 def split(text: str, limit: int = CHUNK) -> list[str]:
     """Long text in parts below Telegram's limit, breaking at line ends when possible."""
     text = text.rstrip()
@@ -73,9 +94,9 @@ class Messenger:
         except TelegramBadRequest as error:
             if "not modified" in str(error).lower():
                 return True
-            log.info("edit_failed error=%s", type(error).__name__)
+            log.info("edit_failed %s", safe_error(error))
             return False
         except TelegramAPIError as error:
-            log.info("edit_failed error=%s", type(error).__name__)
+            log.info("edit_failed %s", safe_error(error))
             return False
         return True

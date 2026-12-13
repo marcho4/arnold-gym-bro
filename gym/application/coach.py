@@ -28,7 +28,9 @@ class CoachService:
     async def reply(self, user_id: int, text: str, today: date) -> CoachReply:
         async with self.uow(read_only=True) as uow:
             memory = await uow.coach.get(user_id)
-            entries = await uow.journal.history(user_id, limit=HISTORY_LIMIT, until=today)
+            raw_entries = await uow.journal.history(user_id, limit=HISTORY_LIMIT + 1, until=today)
+        history_is_complete = len(raw_entries) <= HISTORY_LIMIT
+        entries = raw_entries[:HISTORY_LIMIT]
         details = []
         for entry in entries[:DETAIL_LIMIT]:
             records = _records(entry)
@@ -50,7 +52,7 @@ class CoachService:
                 "analyzed_records": len(entries),
                 "details_records": len(details),
                 "sets_per_detail_limit": SET_DETAIL_LIMIT,
-                "history_is_complete": False,
+                "history_is_complete": history_is_complete,
             },
             metrics=summarize_workouts(entries, today),
         )

@@ -232,9 +232,10 @@ class JournalService:
         return Change(entry, operation, revision, notice, count)
 
     async def latest_undoable(self, uow: UnitOfWork, user_id: int) -> Revision | None:
-        for revision in await uow.journal.recent_revisions(user_id, UNDO_SEARCH):
-            entry = await uow.journal.entry_by_id(user_id, revision.entry_id)
-            if entry is not None and revision.can_undo(entry):
+        for revision, entry in await uow.journal.recent_revisions_with_entries(
+            user_id, UNDO_SEARCH
+        ):
+            if revision.can_undo(entry):
                 return revision
         return None
 

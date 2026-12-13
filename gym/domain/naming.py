@@ -25,9 +25,13 @@ def clean_name(name: str) -> str:
     return cleaned[0].upper() + cleaned[1:]
 
 
+def _fold(name: str) -> str:
+    return normalize_name(name).replace("ё", "е")
+
+
 def _same_stem(left: str, right: str) -> bool:
     # «жиме» ~ «жим», «тяге» ~ «тяга», «присед» ~ «приседания».
-    if left.startswith(right) or right.startswith(left):
+    if min(len(left), len(right)) >= 3 and (left.startswith(right) or right.startswith(left)):
         return True
     common = 0
     for a, b in zip(left, right):
@@ -45,9 +49,13 @@ def find_candidates(query: str, items: Iterable[T], name_of=lambda item: item.na
     unless it says «тот же …».
     """
     items = list(items)
-    normal = normalize_name(query)
+    exact = normalize_name(query)
     for item in items:
-        if normalize_name(name_of(item)) == normal:
+        if normalize_name(name_of(item)) == exact:
+            return [item]
+    normal = _fold(query)
+    for item in items:
+        if _fold(name_of(item)) == normal:
             return [item]
     raw_words = normal.split()
     words = [word for word in raw_words if word not in FILLER]
@@ -55,7 +63,7 @@ def find_candidates(query: str, items: Iterable[T], name_of=lambda item: item.na
         return []
     found = []
     for item in items:
-        name_words = normalize_name(name_of(item)).split()
+        name_words = [own for own in _fold(name_of(item)).split() if len(own) >= 3]
         if all(any(_same_stem(word, own) for own in name_words) for word in words):
             found.append(item)
     return found

@@ -1,8 +1,20 @@
 from datetime import date, datetime, timezone
 from typing import Any
 
-from sqlalchemy import BigInteger, Date, DateTime, ForeignKey, Index, Integer, String, Text
-from sqlalchemy import UniqueConstraint
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    desc,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -36,6 +48,12 @@ class EntryRow(Base):
     __tablename__ = "entries"
     __table_args__ = (
         UniqueConstraint("user_id", "station_id", "training_date", name="uq_entry_owner_station_day"),
+        Index(
+            "ix_entries_active_user_date",
+            "user_id",
+            desc("training_date"),
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
@@ -52,7 +70,15 @@ class EntryRow(Base):
 
 class RevisionRow(Base):
     __tablename__ = "entry_revisions"
-    __table_args__ = (UniqueConstraint("entry_id", "revision", name="uq_entry_revision"),)
+    __table_args__ = (
+        UniqueConstraint("entry_id", "revision", name="uq_entry_revision"),
+        Index(
+            "ix_entry_revisions_active_user_id",
+            "user_id",
+            desc("id"),
+            postgresql_where=text("undone_at IS NULL"),
+        ),
+    )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     entry_id: Mapped[int] = mapped_column(ForeignKey("entries.id"), index=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
@@ -109,7 +135,10 @@ class ProgramRow(Base):
     """A generated training program. Only ``ready`` rows count toward the monthly limit."""
 
     __tablename__ = "programs"
-    __table_args__ = (Index("ix_program_owner_created", "user_id", "created_at"),)
+    __table_args__ = (
+        CheckConstraint("status IN ('pending', 'ready', 'failed')", name="ck_programs_status"),
+        Index("ix_program_owner_created", "user_id", "created_at"),
+    )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     status: Mapped[str] = mapped_column(String(16))

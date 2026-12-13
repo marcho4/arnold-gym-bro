@@ -43,7 +43,9 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL:-https://openrouter.ai/api/v1}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-openai/gpt-4.1-mini}
+      JEV_MODEL: ${JEV_MODEL:-typesafe/jev-1.14}
       PROGRAM_MODEL: ${PROGRAM_MODEL:-anthropic/claude-opus-5.5}
+      PROGRAM_REASONING_EFFORT: ${PROGRAM_REASONING_EFFORT:-xhigh}
       STT_BACKEND: ${STT_BACKEND:-local}
       STT_BASE_URL: ${STT_BASE_URL:-}
       STT_API_KEY: ${STT_API_KEY:-}
@@ -53,6 +55,7 @@ services:
         condition: service_completed_successfully
       stt:
         condition: service_healthy
+        required: false
     restart: unless-stopped
   test-db:
     image: postgres:16

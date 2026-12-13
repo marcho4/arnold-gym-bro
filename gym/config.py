@@ -6,6 +6,8 @@ from sqlalchemy.engine import URL
 
 DEFAULT_JEV_MODEL = "typesafe/jev-1.14"
 DEFAULT_PROGRAM_MODEL = "anthropic/claude-opus-5.5"
+DEFAULT_PROGRAM_REASONING_EFFORT = "xhigh"
+DISABLED_EFFORT_VALUES = frozenset({"none", "off", "false", "0"})
 
 
 def database_url() -> str:
@@ -28,6 +30,15 @@ def parse_ids(value: str) -> frozenset[int]:
     return ids
 
 
+def parse_reasoning_effort(value: str | None) -> str | None:
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return DEFAULT_PROGRAM_REASONING_EFFORT
+    if cleaned.lower() in DISABLED_EFFORT_VALUES:
+        return None
+    return cleaned
+
+
 @dataclass(frozen=True)
 class Settings:
     telegram_token: str
@@ -41,6 +52,7 @@ class Settings:
     admin_ids: frozenset[int] = frozenset()
     jev_model: str = DEFAULT_JEV_MODEL
     program_model: str = DEFAULT_PROGRAM_MODEL
+    program_reasoning_effort: str | None = DEFAULT_PROGRAM_REASONING_EFFORT
 
     @classmethod
     def load(cls):
@@ -67,4 +79,5 @@ class Settings:
             admin_ids=parse_ids(os.getenv("ADMIN_IDS", "")),
             jev_model=os.getenv("JEV_MODEL") or DEFAULT_JEV_MODEL,
             program_model=os.getenv("PROGRAM_MODEL") or DEFAULT_PROGRAM_MODEL,
+            program_reasoning_effort=parse_reasoning_effort(os.getenv("PROGRAM_REASONING_EFFORT")),
         )

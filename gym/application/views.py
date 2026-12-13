@@ -186,7 +186,7 @@ class ChooseOption:
 
 @dataclass(frozen=True)
 class CancelPending:
-    pass
+    pending_id: str | None = None
 
 
 @dataclass(frozen=True)

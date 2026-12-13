@@ -133,6 +133,9 @@ class JournalRepository(Protocol):
     ) -> list[Entry]:
         """Active entries, newest first."""
 
+    async def journal_span(self, user_id: int, until: date) -> tuple[date | None, int]:
+        """Earliest active training date and count of distinct active training days <= ``until``."""
+
     async def save(
         self, user_id: int, entry: Entry, operation: Operation, before: dict[str, Any] | None
     ) -> int:
@@ -142,6 +145,11 @@ class JournalRepository(Protocol):
 
     async def recent_revisions(self, user_id: int, limit: int) -> list[Revision]:
         """Newest revisions that are neither undone nor undo operations."""
+
+    async def recent_revisions_with_entries(
+        self, user_id: int, limit: int
+    ) -> list[tuple[Revision, Entry]]:
+        """Newest undo-candidate revisions paired with their current entries."""
 
     async def mark_undone(self, revision_id: int) -> None: ...
 
@@ -174,6 +182,9 @@ class UpdateLog(Protocol):
 
     async def put(self, update_id: int, user_id: int, result: dict[str, Any]) -> None: ...
 
+    async def cleanup_updates(self, before: datetime) -> int:
+        """Delete processed updates created before ``before``; returns the number deleted."""
+
 
 class AccessRepository(Protocol):
     async def contains(self, user_id: int) -> bool: ...
@@ -195,8 +206,8 @@ class ProgramRepository(Protocol):
         self, user_id: int, goal: str, days_per_week: int | None, model: str, now: datetime
     ) -> Program: ...
 
-    async def finish(self, program_id: int, status: str, text: str | None) -> None:
-        """Close a pending program; a program already closed stays as it is."""
+    async def finish(self, program_id: int, status: str, text: str | None) -> bool:
+        """Close a pending program; returns True if it was still pending."""
 
     async def fail_pending(self) -> None:
         """Mark every unfinished generation failed, as after a restart."""

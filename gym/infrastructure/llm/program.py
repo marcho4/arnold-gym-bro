@@ -20,19 +20,21 @@ def _dump(value: Any) -> str:
 
 
 class LlmProgramWriter:
-    def __init__(self, completions: ChatCompletions):
+    def __init__(self, completions: ChatCompletions, effort: str | None = EFFORT):
         self.completions = completions
         self.model = completions.model
+        self.effort = effort
 
     async def write(self, context: ProgramContext) -> str:
         messages = [
             {"role": "system", "content": PROGRAM_PROMPT},
             {"role": "user", "content": _dump(asdict(context))},
         ]
+        options: dict[str, Any] = {"max_tokens": MAX_TOKENS}
+        if self.effort is not None:
+            options["reasoning"] = {"effort": self.effort}
         try:
-            choice = await self.completions.create(
-                messages, reasoning={"effort": EFFORT}, max_tokens=MAX_TOKENS
-            )
+            choice = await self.completions.create(messages, **options)
         except GatewayError as error:
             raise ProgramError("program generation failed") from error
         text = choice["message"].get("content")

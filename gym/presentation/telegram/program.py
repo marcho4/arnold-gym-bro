@@ -20,7 +20,7 @@ from ...application.views import (
 )
 from . import status
 from .callbacks import decode_program
-from .messenger import Messenger
+from .messenger import Messenger, safe_error
 
 log = logging.getLogger(__name__)
 
@@ -94,13 +94,26 @@ class ProgramHandlers:
     ) -> None:
         try:
             outcome = await self.programs.run(user_id, program_id, today)
+        except asyncio.CancelledError:
+            raise
         except Exception as error:  # the task has no caller to report to
-            log.warning("program_task_failed error=%s", type(error).__name__)
+            log.warning("program_task_failed %s", safe_error(error))
             return
         try:
             await self.messenger.show(bot, chat_id, user_id, outcome)
+        except asyncio.CancelledError:
+            raise
         except TelegramAPIError as error:
-            log.info("program_send_failed error=%s", type(error).__name__)
+            log.info("program_send_failed %s", safe_error(error))
+        except Exception as error:  # the task has no caller to report to
+            log.warning("program_send_failed %s", safe_error(error))
+
+    async def shutdown(self) -> None:
+        """Cancel running background generations and wait for them to finish."""
+        for task in list(self.tasks):
+            task.cancel()
+        if self.tasks:
+            await asyncio.gather(*list(self.tasks), return_exceptions=True)
 
     async def wait(self) -> None:
         """Let running generations finish (for tests)."""

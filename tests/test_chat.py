@@ -22,6 +22,7 @@ from gym.application.views import (
     RepeatLast,
     Undo,
 )
+from gym.presentation.telegram.callbacks import CancelData, decode
 from conftest import D1, D2, D3, Harness, op, s, said
 
 
@@ -444,3 +445,84 @@ async def test_users_never_see_each_other(uow):
 async def test_cancel_words_only_cancel_an_open_question(bot, word):
     await bot.say("жим", said(question="Сколько повторов?"))
     assert card_of(await bot.say(word)).notices == ("Ввод отменён.",)
+
+
+async def test_mixed_coach_failure_keeps_card_live_and_replay_finishes_coach(bot):
+    uid = next(bot.ids)
+    bot.coach.replies.append(CoachError("down"))
+    outcome = await bot.say(
+        "жим 60 на 10, пора повышать?",
+        said(op("add", "Жим", s(60, 10)), coach=True),
+        uid=uid,
+    )
+    card, failure = outcome.views
+    assert outcome.saved and isinstance(card, CardView) and card.live
+    assert failure == MessageView(COACH_FAILED, live=False)
+    assert len(await bot.events("processing_failed")) == 1
+    async with bot.uow(read_only=True) as unit:
+        saved = await unit.updates.get(uid, bot.owner)
+    assert saved == {"journal": True, "coach_pending": True}
+
+    # Replay finishes the pending coach answer without re-running interpreter or duplicating sets.
+    bot.coach.replies.append(CoachReply("Да, добавь 2,5 кг."))
+    finished = await bot.say("жим 60 на 10, пора повышать?", uid=uid)
+    replayed_card, answer = finished.views
+    assert isinstance(replayed_card, CardView) and replayed_card.exercise == "Жим"
+    assert answer == MessageView("Да, добавь 2,5 кг.", live=False)
+    (entry,) = await bot.entries()
+    assert len(entry.sets) == 1 and len(bot.interpreter.calls) == 1
+    async with bot.uow(read_only=True) as unit:
+        saved = await unit.updates.get(uid, bot.owner)
+    assert saved == {"journal": True, "coach": "Да, добавь 2,5 кг."}
+
+    # A further replay returns the cached coach answer without calling coach again.
+    cached = await bot.say("жим 60 на 10, пора повышать?", uid=uid)
+    assert cached.views[1] == MessageView("Да, добавь 2,5 кг.", live=False)
+    assert len(bot.coach.calls) == 2
+
+
+@pytest.mark.parametrize("action", [OpenDay(), ListDays(), ListExercises()])
+async def test_navigation_clears_pending_question_and_stays_read_only_when_empty(bot, action):
+    await bot.say("жим 60", said(question="Сколько повторов?"))
+    async with bot.uow(read_only=True) as unit:
+        assert (await unit.chat.get(bot.owner)).pending is not None
+
+    await bot.press(action)
+    async with bot.uow(read_only=True) as unit:
+        assert (await unit.chat.get(bot.owner)).pending is None
+
+    # Fast path: with no pending question, navigation uses only read_only transactions.
+    modes: list[bool] = []
+    real_uow = bot.chat.uow
+
+    def spy_uow(*, read_only: bool = False):
+        modes.append(read_only)
+        return real_uow(read_only=read_only)
+
+    bot.chat.uow = spy_uow
+    try:
+        await bot.press(action)
+    finally:
+        bot.chat.uow = real_uow
+    assert modes == [True]
+
+
+async def test_stale_cancel_button_does_not_cancel_a_newer_pending_question(bot):
+    assert decode(CancelData(pid="a1b2c3").pack()) == CancelPending("a1b2c3")
+    assert decode(CancelData().pack()) == CancelPending(None)
+
+    first = (await bot.say("жим 60", said(question="Сколько повторов?"))).views[0]
+    second = (await bot.say("тяга 45", said(question="Сколько подходов?"))).views[0]
+    assert isinstance(first, QuestionView) and isinstance(second, QuestionView)
+    assert first.pending_id != second.pending_id
+
+    stale = card_of(await bot.press(CancelPending(first.pending_id)))
+    assert stale.warning == STALE_QUESTION
+    async with bot.uow(read_only=True) as unit:
+        pending = (await unit.chat.get(bot.owner)).pending
+    assert pending is not None and pending.id == second.pending_id
+
+    cancelled = card_of(await bot.press(CancelPending(second.pending_id)))
+    assert cancelled.notices == ("Ввод отменён.",)
+    again = card_of(await bot.press(CancelPending(second.pending_id)))
+    assert again.warning == STALE_QUESTION

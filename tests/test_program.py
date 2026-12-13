@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -16,7 +17,7 @@ from gym.application.program import (
     STARTED,
     little_data,
 )
-from gym.application.views import MessageView, ProgramView
+from gym.application.views import MessageView, Outcome, ProgramView
 from gym.infrastructure.llm.client import ChatCompletions
 from gym.infrastructure.llm.program import PROGRAM_TIMEOUT, LlmProgramWriter
 from conftest import D1, op, s, said
@@ -160,9 +161,79 @@ async def test_restart_fails_unfinished_generations(bot):
     await bot.programs.recover()
     async with bot.uow(read_only=True) as unit:
         assert (await unit.programs.get(bot.owner, started.program_id)).status == "failed"
-    # The cut-off task then finds nothing to write and reports a failure.
+    # The cut-off task then finds nothing to write and reports a failure without duplicating events.
     outcome = await bot.programs.run(bot.owner, started.program_id, D1)
     assert outcome.views[0].text == FAILED and not bot.writer.calls
+    events = [kind for kind, _ in await bot.events() if kind.startswith("program_")]
+    assert events == ["program_requested"]
+
+
+async def test_run_returns_empty_outcome_when_closed_before_finish(bot):
+    await bot.programs.set_goal(bot.owner, "сила")
+    started = await bot.programs.start(bot.owner, 3, NOW, unlimited=False)
+
+    class RacingWriter:
+        model = "test/program"
+
+        async def write(self, context: ProgramContext) -> str:
+            await bot.programs.recover()
+            return "устаревшая программа"
+
+    bot.programs.writer = RacingWriter()
+    outcome = await bot.programs.run(bot.owner, started.program_id, D1)
+    assert outcome == Outcome(())
+    saved = await programs(bot)
+    assert saved.status == "failed" and saved.text is None
+    events = [kind for kind, _ in await bot.events() if kind.startswith("program_")]
+    assert events == ["program_requested"]
+
+
+async def test_run_catches_unexpected_exception_and_marks_failed(bot):
+    await bot.programs.set_goal(bot.owner, "масса")
+    started = await bot.programs.start(bot.owner, 3, NOW, unlimited=False)
+    bot.writer.texts.append(RuntimeError("unexpected failure"))
+    outcome = await bot.programs.run(bot.owner, started.program_id, D1)
+    assert outcome.views[0].text == FAILED
+    assert (await programs(bot)).status == "failed"
+    events = [kind for kind, _ in await bot.events() if kind.startswith("program_")]
+    assert events == ["program_requested", "program_failed"]
+
+
+async def test_run_marks_failed_on_cancelled_error_and_reraises(bot):
+    await bot.programs.set_goal(bot.owner, "выносливость")
+    started = await bot.programs.start(bot.owner, 3, NOW, unlimited=False)
+    entered = asyncio.Event()
+    gate = asyncio.Event()
+
+    class HangingWriter:
+        model = "test/program"
+
+        async def write(self, context: ProgramContext) -> str:
+            entered.set()
+            await gate.wait()
+            return "never"
+
+    bot.programs.writer = HangingWriter()
+    task = asyncio.create_task(bot.programs.run(bot.owner, started.program_id, D1))
+    await entered.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert (await programs(bot)).status == "failed"
+    events = [kind for kind, _ in await bot.events() if kind.startswith("program_")]
+    assert events == ["program_requested", "program_failed"]
+
+
+async def test_overview_uses_journal_span_ignoring_entries_after_today(bot):
+    await bot.programs.set_goal(bot.owner, "масса")
+    await train(bot, 6, start=D1 - timedelta(days=25))
+    # Looking back at an earlier date sees fewer workouts and warns.
+    earlier = NOW - timedelta(days=22)
+    view = await bot.programs.overview(bot.owner, earlier, unlimited=False)
+    assert view.warning is not None and "тренировок: 4" in view.warning
+    # On D1 itself, all 6 workouts spanning >= 21 days clear the warning.
+    current = await bot.programs.overview(bot.owner, NOW, unlimited=False)
+    assert current.warning is None
 
 
 # Telegram: the command, the buttons and the background generation.

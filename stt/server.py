@@ -17,6 +17,10 @@ MAX_FRAMES = 90 * RATE
 MAX_BODY = MAX_FRAMES * 2 + 64 * 1024  # WAV header and multipart fields
 
 
+class _BodyTooLarge(Exception):
+    pass
+
+
 class BodyLimit:
     """Reject request bodies over the limit, whether or not Content-Length is sent."""
 
@@ -31,6 +35,7 @@ class BodyLimit:
             response = JSONResponse({"detail": "Request body too large"}, status_code=413)
             return await response(scope, receive, send)
         received = 0
+        started = False
 
         async def limited():
             nonlocal received
@@ -38,10 +43,22 @@ class BodyLimit:
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
                 if received > self.limit:
-                    raise HTTPException(413, "Request body too large")
+                    raise _BodyTooLarge()
             return message
 
-        await self.app(scope, limited, send)
+        async def tracked_send(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited, tracked_send)
+        except _BodyTooLarge:
+            if not started:
+                response = JSONResponse({"detail": "Request body too large"}, status_code=413)
+                return await response(scope, receive, send)
+            raise
 
 
 def decode_wav(stream):

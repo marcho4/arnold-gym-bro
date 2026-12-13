@@ -37,7 +37,7 @@ async def post(
     timeout: httpx.Timeout = HTTP_TIMEOUT,
     **kwargs: Any,
 ) -> httpx.Response:
-    """POST with one bounded retry after 429 or 5xx."""
+    """POST with one bounded retry after 429, 5xx, or transient connection/protocol errors."""
     for attempt in range(2):
         try:
             response = await client.post(
@@ -46,6 +46,11 @@ async def post(
                 timeout=timeout,
                 **kwargs,
             )
+        except (httpx.ConnectError, httpx.RemoteProtocolError) as exc:
+            if attempt == 0:
+                await asyncio.sleep(0.25)
+                continue
+            raise GatewayError("gateway request failed") from exc
         except httpx.HTTPError as exc:
             raise GatewayError("gateway request failed") from exc
         if attempt == 0 and (response.status_code == 429 or 500 <= response.status_code <= 599):

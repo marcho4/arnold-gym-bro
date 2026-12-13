@@ -24,7 +24,7 @@ ALLOWED_UPDATES = ["message", "callback_query"]
 
 
 async def run(settings: Settings, bot_class: type[Bot] = Bot) -> None:
-    if not settings.telegram_token or not settings.llm_api_key or not settings.admin_ids:
+    if not settings.telegram_token or not settings.llm_api_key:
         raise SystemExit("Заполните TELEGRAM_BOT_TOKEN и LLM_API_KEY в .env.")
 
     engine = create_async_engine(database_url(), pool_pre_ping=True)
@@ -40,10 +40,13 @@ async def run(settings: Settings, bot_class: type[Bot] = Bot) -> None:
                 JournalService(),
                 CoachService(uow, LlmCoach(completions)),
             )
-            programs = ProgramService(uow, LlmProgramWriter(ChatCompletions(
-                http, settings.llm_base_url, settings.llm_api_key, settings.program_model,
-                timeout=PROGRAM_TIMEOUT,
-            )))
+            programs = ProgramService(uow, LlmProgramWriter(
+                ChatCompletions(
+                    http, settings.llm_base_url, settings.llm_api_key, settings.program_model,
+                    timeout=PROGRAM_TIMEOUT,
+                ),
+                effort=settings.program_reasoning_effort,
+            ))
             await programs.recover()
             speech = HttpSpeechToText(
                 http, settings.stt_base_url, settings.stt_api_key, settings.stt_model
@@ -55,6 +58,11 @@ async def run(settings: Settings, bot_class: type[Bot] = Bot) -> None:
                 speech=speech,
                 zone=settings.timezone,
             )
+
+            @dp.shutdown()
+            async def _shutdown() -> None:
+                await dp["program_handlers"].shutdown()
+
             await publish_commands(bot, settings.admin_ids)
             # Sequential handling confirms an update to Telegram only after it was handled.
             # With tasks, a restart during a slow model call would lose the message: aiogram

@@ -1,13 +1,15 @@
+import asyncio
 import itertools
+import logging
 import secrets
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
-from aiogram import Bot
+from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.methods import (
     AnswerCallbackQuery,
     DeleteMessage,
@@ -16,21 +18,29 @@ from aiogram.methods import (
     SendMessage,
     SetMyCommands,
 )
-from aiogram.types import Chat, File, Message, Update
+from aiogram.types import Chat, ErrorEvent, File, Message, Update
 
+import gym.app as app_module
 from gym.application.access import AccessService
 from gym.application.ports import CoachReply
 from gym.application.views import (
+    CardView,
     ChooseOption,
+    DayItem,
+    DaysView,
+    EntryView,
+    HistoryView,
     ListDays,
     ListExercises,
     OpenDay,
     OpenExercise,
     OpenHistory,
+    ProgramView,
     Refresh,
     RepeatLast,
     Undo,
 )
+from gym.config import Settings
 from gym.domain.workout import LoadKind, WorkoutSet
 from gym.infrastructure.speech import HttpSpeechToText
 from gym.presentation.telegram import build_dispatcher
@@ -44,10 +54,28 @@ from gym.presentation.telegram.callbacks import (
     UndoData,
     decode,
 )
-from gym.presentation.telegram.handlers import FAILED, UNKNOWN_COMMAND, UNSUPPORTED, VOICE_FAILED
+from gym.presentation.telegram.handlers import (
+    FAILED,
+    UNKNOWN_COMMAND,
+    UNSUPPORTED,
+    VOICE_FAILED,
+    on_error,
+)
 from gym.presentation.telegram.menu import ADMIN_COMMANDS, USER_COMMANDS, publish_commands
-from gym.presentation.telegram.messenger import split
-from gym.presentation.telegram.render import compact, day_button, day_label, set_line
+from gym.presentation.telegram.messenger import Messenger, safe_error, split
+from gym.presentation.telegram.program import ProgramHandlers
+from gym.presentation.telegram.render import (
+    MAX_TEXT,
+    card as render_card,
+    compact,
+    day_button,
+    day_card,
+    day_label,
+    days as render_days,
+    history as render_history,
+    program as render_program,
+    set_line,
+)
 from conftest import Harness, new_owner, op, s, said
 
 
@@ -390,3 +418,223 @@ def test_callback_payloads_round_trip_and_stay_small():
         assert decode(data) == action and len(data.encode()) <= 64
     for legacy in ["g:20260105:v:1:1", "", None, "x:abc", "u:1:2:3"]:
         assert decode(legacy) == Refresh()
+
+
+def test_fit_preserves_markup_and_unescapes_html_entities_on_long_views():
+    today = date(2026, 3, 10)
+    tricky = '<b>Жим</b> & "тяга" <1>'
+    long_note = 'тяжело & "норма" <ok> ' + "а" * 90
+    many_sets = tuple(WorkoutSet(reps=10, kg=60 + i, note=long_note) for i in range(45))
+    entry = EntryView(exercise_id=1, exercise=tricky, date=today, sets=many_sets)
+
+    rendered_card = render_card(CardView(
+        date=today, today=today, exercise_id=1, exercise=tricky, entry=entry, undo_revision=7,
+    ))
+    assert rendered_card.html is False
+    assert len(rendered_card.text) <= MAX_TEXT
+    assert rendered_card.markup is not None
+    card_buttons = {b.text for row in rendered_card.markup.inline_keyboard for b in row}
+    assert {"↩️ Отменить", "📖 История", "📅 День", "📋 Упражнения"} <= card_buttons
+    assert tricky in rendered_card.text
+    assert 'тяжело & "норма" <ok>' in rendered_card.text
+    for entity in ("&amp;", "&lt;", "&gt;", "&quot;"):
+        assert entity not in rendered_card.text
+    assert "<b>Сегодня" not in rendered_card.text
+
+    other_entries = tuple(
+        EntryView(
+            exercise_id=i, exercise=f"{tricky} #{i}", date=today,
+            sets=(WorkoutSet(reps=10, kg=50),), session_note=long_note,
+        )
+        for i in range(1, 35)
+    )
+    rendered_day = day_card(CardView(date=today, today=today, others=other_entries, undo_revision=7))
+    assert rendered_day.html is False and len(rendered_day.text) <= MAX_TEXT
+    assert rendered_day.markup is not None
+    assert tricky in rendered_day.text and "&amp;" not in rendered_day.text
+
+    rendered_days = render_days(DaysView(
+        today=today,
+        items=tuple(
+            DayItem(date=today - timedelta(days=i), exercises=(f"{tricky} " + "б" * 240,), set_count=3)
+            for i in range(25)
+        ),
+        offset=0, page_size=25, has_more=True,
+    ))
+    assert rendered_days.html is False and len(rendered_days.text) <= MAX_TEXT
+    assert rendered_days.markup is not None
+    assert tricky in rendered_days.text and "&amp;" not in rendered_days.text
+
+    rendered_history = render_history(HistoryView(
+        today=today, exercise_id=1, exercise=tricky,
+        entries=tuple(
+            EntryView(exercise_id=1, exercise=tricky, date=today - timedelta(days=i), sets=many_sets[:4])
+            for i in range(15)
+        ),
+        offset=0, page_size=15, has_more=True,
+    ))
+    assert rendered_history.html is False and len(rendered_history.text) <= MAX_TEXT
+    assert rendered_history.markup is not None
+    assert tricky in rendered_history.text and "&amp;" not in rendered_history.text
+
+    rendered_program = render_program(ProgramView(
+        today=today,
+        goal=tricky,
+        program_id=1,
+        program_date=today,
+        notice=f"{tricky} " + "в" * 4050,
+    ))
+    assert rendered_program.html is False and len(rendered_program.text) <= MAX_TEXT
+    assert rendered_program.markup is not None
+    assert tricky in rendered_program.text and "&amp;" not in rendered_program.text
+
+
+async def test_program_handlers_shutdown_cancels_active_tasks_and_logs_safe_errors(caplog):
+    started = asyncio.Event()
+    cancelled = False
+
+    class BlockingPrograms:
+        async def run(self, user_id, program_id, today):
+            nonlocal cancelled
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+
+    handlers = ProgramHandlers(
+        BlockingPrograms(), None, None, ZoneInfo("Europe/Moscow"),
+        lambda: datetime(2026, 3, 10, 12, 0, tzinfo=timezone.utc),
+    )
+    with caplog.at_level(logging.INFO, logger="gym.presentation.telegram.program"):
+        handlers._spawn(handlers._finish(None, 1, 2, 3, date(2026, 3, 10)))
+        await started.wait()
+        assert len(handlers.tasks) == 1
+        await handlers.shutdown()
+
+    assert cancelled is True
+    assert not handlers.tasks
+    assert not caplog.records, "CancelledError should propagate silently during shutdown"
+
+    class FailingPrograms:
+        async def run(self, user_id, program_id, today):
+            try:
+                raise ValueError("secret inner text")
+            except ValueError as cause:
+                raise RuntimeError("secret outer user text") from cause
+
+    failing = ProgramHandlers(
+        FailingPrograms(), None, None, ZoneInfo("Europe/Moscow"),
+        lambda: datetime(2026, 3, 10, 12, 0, tzinfo=timezone.utc),
+    )
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="gym.presentation.telegram.program"):
+        failing._spawn(failing._finish(None, 1, 2, 3, date(2026, 3, 10)))
+        await failing.wait()
+
+    assert len(caplog.records) == 1
+    message = caplog.records[0].getMessage()
+    assert "program_task_failed" in message
+    assert "error=RuntimeError" in message and "cause=ValueError" in message
+    assert "secret" not in message
+
+
+async def test_safe_error_logging_includes_cause_method_and_status_without_user_text(caplog):
+    method = EditMessageText(text="PRIVATE WORKOUT NOTE", chat_id=1, message_id=2)
+    try:
+        raise TimeoutError("secret token=xyz")
+    except TimeoutError as cause:
+        api_error = TelegramAPIError(method=method, message="secret api message")
+        api_error.status_code = 502
+        api_error.__cause__ = cause
+
+    summary = safe_error(api_error)
+    assert "error=TelegramAPIError" in summary
+    assert "cause=TimeoutError" in summary
+    assert "method=editMessageText" in summary
+    assert "status_code=502" in summary
+    assert "PRIVATE" not in summary and "secret" not in summary
+
+    wire = Wire()
+    wire.edit_error = "Bad Request: PRIVATE TEXT"
+    async with Bot("123456:local-test", session=wire) as bot:
+        with caplog.at_level(logging.INFO, logger="gym.presentation.telegram.messenger"):
+            ok = await Messenger(None)._edit(bot, 1, 2, render_card(CardView(
+                date=date(2026, 3, 10), today=date(2026, 3, 10),
+            )))
+        assert ok is False
+        edit_log = caplog.records[-1].getMessage()
+        assert "edit_failed" in edit_log and "error=TelegramBadRequest" in edit_log
+        assert "method=editMessageText" in edit_log and "PRIVATE" not in edit_log
+
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="gym.presentation.telegram.handlers"):
+            await on_error(ErrorEvent(update=Update(update_id=42), exception=api_error), bot)
+        err_log = caplog.records[-1].getMessage()
+        assert "update_failed update_id=42" in err_log
+        assert "cause=TimeoutError" in err_log and "status_code=502" in err_log
+        assert "PRIVATE" not in err_log and "secret" not in err_log
+
+
+def _settings(*, token="123456:local-test", llm_api_key="test-key", admin_ids=frozenset()):
+    return Settings(
+        telegram_token=token,
+        timezone=ZoneInfo("Europe/Moscow"),
+        llm_base_url="http://llm/v1",
+        llm_api_key=llm_api_key,
+        llm_model="test/model",
+        stt_base_url="http://stt/v1",
+        stt_api_key="",
+        stt_model="test/stt",
+        admin_ids=admin_ids,
+    )
+
+
+async def test_app_run_allows_empty_admin_ids_and_requires_token_and_llm_key(monkeypatch):
+    with pytest.raises(SystemExit):
+        await app_module.run(_settings(token="", admin_ids=frozenset({1})))
+    with pytest.raises(SystemExit):
+        await app_module.run(_settings(llm_api_key="", admin_ids=frozenset({1})))
+
+    disposed = False
+    shutdown_called = False
+    polled = False
+
+    class FakeEngine:
+        async def dispose(self):
+            nonlocal disposed
+            disposed = True
+
+    wire = Wire()
+
+    class FakeBot(Bot):
+        def __init__(self, token: str):
+            super().__init__(token, session=wire)
+
+    async def fake_recover(self):
+        return None
+
+    async def fake_start_polling(self, bot, **kwargs):
+        nonlocal polled, shutdown_called
+        polled = True
+        original_shutdown = self["program_handlers"].shutdown
+
+        async def wrapped_shutdown():
+            nonlocal shutdown_called
+            shutdown_called = True
+            await original_shutdown()
+
+        self["program_handlers"].shutdown = wrapped_shutdown
+        await self.emit_shutdown(bot=bot)
+
+    monkeypatch.setattr(app_module, "create_async_engine", lambda *a, **kw: FakeEngine())
+    monkeypatch.setattr(app_module, "async_sessionmaker", lambda *a, **kw: object())
+    monkeypatch.setattr(app_module.ProgramService, "recover", fake_recover)
+    monkeypatch.setattr(Dispatcher, "start_polling", fake_start_polling)
+
+    await app_module.run(_settings(admin_ids=frozenset()), bot_class=FakeBot)
+    assert polled is True
+    assert shutdown_called is True
+    assert disposed is True
+    assert len(wire.of(SetMyCommands)) == 1

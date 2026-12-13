@@ -158,6 +158,35 @@ def test_names_normalize_like_stored_rows_and_short_references_match_by_stem():
     assert find_candidates("тренажёр", known) == []
 
 
+def test_short_prepositions_never_false_match_by_stem():
+    known = [
+        Exercise(1, "Жим у окна"),
+        Exercise(2, "Тяга на блоке"),
+        Exercise(3, "Жим в тренажёре"),
+        Exercise(4, "Жим с груди"),
+        Exercise(5, "Тяга к поясу"),
+        Exercise(6, "Жим по очереди"),
+    ]
+    for query in ("удержание", "наклон", "вверх", "сведение", "кроссовер", "подтягивания"):
+        assert find_candidates(query, known) == []
+    for short in ("у", "на", "в", "с", "к", "по"):
+        assert find_candidates(short, known) == []
+    short_named = Exercise(7, "У")
+    assert find_candidates("у", [*known, short_named]) == [short_named]
+
+
+def test_find_candidates_folds_yo_without_changing_normalize_name():
+    assert normalize_name("Жим лёжа") == "жим лёжа"
+    bench_yo = Exercise(1, "Жим лёжа")
+    bench_ye = Exercise(2, "Жим лежа")
+    curl_yo = Exercise(3, "Подъём на бицепс")
+    assert find_candidates("жим лежа", [bench_yo]) == [bench_yo]
+    assert find_candidates("жим лёжа", [bench_ye]) == [bench_ye]
+    assert find_candidates("жим лежа", [bench_yo, bench_ye]) == [bench_ye]
+    assert find_candidates("подъем", [curl_yo]) == [curl_yo]
+    assert find_candidates("лёжа", [bench_ye]) == [bench_ye]
+
+
 def metric_entry(day, name="Жим", load=LoadKind.KG, kg=60, reps=10, deleted=False):
     item = WorkoutSet(reps=reps, load=load, kg=kg)
     return Entry(Exercise(hash(name), name), date.fromisoformat(day), [item], deleted=deleted)

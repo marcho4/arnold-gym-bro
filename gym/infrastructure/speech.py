@@ -26,14 +26,10 @@ class HttpSpeechToText:
         try:
             with tempfile.TemporaryDirectory(prefix="gym-voice-") as temp:
                 source, target = Path(temp) / "voice.ogg", Path(temp) / "voice.wav"
-                source.write_bytes(audio)
+                await asyncio.to_thread(source.write_bytes, audio)
                 await self._convert(source, target)
                 try:
-                    with wave.open(str(target), "rb") as wav:
-                        frames, rate = wav.getnframes(), wav.getframerate()
-                        if rate != RATE or not 0 < frames <= MAX_VOICE_SECONDS * rate:
-                            raise SpeechError("voice must be at most 90 seconds")
-                    wav_bytes = target.read_bytes()
+                    wav_bytes = await asyncio.to_thread(self._read_wav, target)
                 except (OSError, EOFError, wave.Error) as exc:
                     raise SpeechError("invalid converted audio") from exc
                 response = await post(
@@ -57,6 +53,14 @@ class HttpSpeechToText:
             raise SpeechError("transcription request failed") from exc
         except OSError as exc:
             raise SpeechError("voice processing failed") from exc
+
+    @staticmethod
+    def _read_wav(target: Path) -> bytes:
+        with wave.open(str(target), "rb") as wav:
+            frames, rate = wav.getnframes(), wav.getframerate()
+            if rate != RATE or not 0 < frames <= MAX_VOICE_SECONDS * rate:
+                raise SpeechError("voice must be at most 90 seconds")
+        return target.read_bytes()
 
     @staticmethod
     async def _convert(source: Path, target: Path) -> None:

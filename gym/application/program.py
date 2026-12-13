@@ -96,20 +96,14 @@ class ProgramService:
             goal = (await uow.coach.get(user_id)).profile.get("goal") or None
             ready = await uow.programs.latest(user_id, "ready")
             latest = await uow.programs.latest(user_id)
-            entries = await uow.journal.history(user_id, limit=HISTORY_LIMIT, until=today)
-        generating = bool(latest and self._running(latest, now))
-        available_on = None
-        if ready and not unlimited and ready.created_at + PERIOD > now:
-            available_on = (ready.created_at + PERIOD).astimezone(now.tzinfo).date()
-        warning = None
-        if available_on is None and not generating:
-            scope = summarize_workouts(entries, today)
-            first = scope["scope"]["first_date"]
-            warning = little_data(
-                date.fromisoformat(first) if first else None,
-                scope["totals"]["training_days"],
-                today,
-            )
+            generating = bool(latest and self._running(latest, now))
+            available_on = None
+            if ready and not unlimited and ready.created_at + PERIOD > now:
+                available_on = (ready.created_at + PERIOD).astimezone(now.tzinfo).date()
+            warning = None
+            if available_on is None and not generating:
+                first_day, training_days = await uow.journal.journal_span(user_id, today)
+                warning = little_data(first_day, training_days, today)
         return ProgramView(
             today=today,
             goal=goal,
@@ -176,15 +170,32 @@ class ProgramService:
         try:
             context = await self._context(user_id, program_id, today)
             text = await asyncio.wait_for(self.writer.write(context), WRITE_TIMEOUT)
-        except (ProgramError, TimeoutError, LookupError) as error:
-            log.info("program_failed program_id=%d error=%s", program_id, type(error).__name__)
+        except asyncio.CancelledError:
+            log.info("program_cancelled program_id=%d", program_id)
+            try:
+                async with self.uow() as uow:
+                    if await uow.programs.finish(program_id, "failed", None):
+                        await self._event(
+                            uow, user_id, "program_failed", today, program_id=program_id
+                        )
+            except Exception:
+                log.exception("program_cancel_cleanup_failed program_id=%d", program_id)
+            raise
+        except Exception as error:
+            if isinstance(error, (ProgramError, TimeoutError, LookupError)):
+                log.info("program_failed program_id=%d error=%s", program_id, type(error).__name__)
+            else:
+                log.exception("program_failed program_id=%d", program_id)
             async with self.uow() as uow:
-                await uow.programs.finish(program_id, "failed", None)
-                await self._event(uow, user_id, "program_failed", today, program_id=program_id)
+                if await uow.programs.finish(program_id, "failed", None):
+                    await self._event(uow, user_id, "program_failed", today, program_id=program_id)
             return Outcome((MessageView(FAILED),))
         async with self.uow() as uow:
-            await uow.programs.finish(program_id, "ready", text)
-            await self._event(uow, user_id, "program_generated", today, program_id=program_id)
+            saved = await uow.programs.finish(program_id, "ready", text)
+            if saved:
+                await self._event(uow, user_id, "program_generated", today, program_id=program_id)
+        if not saved:
+            return Outcome(())
         return Outcome((MessageView(
             f"🗓 Программа готова и сохранена. Открыть её снова: /program\n\n{text}"
         ),))

@@ -102,8 +102,9 @@ class ChatService:
     async def help(self) -> Outcome:
         return Outcome((HelpView(),))
 
-    async def replay(self, update_id: int, user_id: int, today: date) -> Outcome | None:
-        """The answer to an update that was already handled, rebuilt from current data."""
+    async def _replay(
+        self, update_id: int, user_id: int, today: date
+    ) -> tuple[Outcome, dict[str, Any]] | None:
         async with self.uow(read_only=True) as uow:
             saved = await uow.updates.get(update_id, user_id)
             if saved is None:
@@ -119,7 +120,12 @@ class ChatService:
                 views.append(await self._card(uow, user_id, today, state.focus))
             if saved.get("coach"):
                 views.append(MessageView(saved["coach"]))
-        return Outcome(tuple(views))
+        return Outcome(tuple(views)), saved
+
+    async def replay(self, update_id: int, user_id: int, today: date) -> Outcome | None:
+        """The answer to an update that was already handled, rebuilt from current data."""
+        replayed = await self._replay(update_id, user_id, today)
+        return replayed[0] if replayed is not None else None
 
     async def handle_text(
         self,
@@ -131,10 +137,17 @@ class ChatService:
         source: str = "text",
         transcript: str | None = None,
     ) -> Outcome:
-        replayed = await self.replay(update_id, user_id, today)
-        if replayed is not None:
-            return replayed
         text = text.strip()
+        replayed = await self._replay(update_id, user_id, today)
+        if replayed is not None:
+            outcome, saved = replayed
+            if saved.get("coach_pending") and not saved.get("coach"):
+                coach_view = await self._coach(
+                    update_id, user_id, text, today, source,
+                    journal_done=bool(saved.get("journal", True)),
+                )
+                return Outcome((*outcome.views, coach_view))
+            return outcome
         async with self.uow(read_only=True) as uow:
             state = (await uow.chat.get(user_id)).for_day(today)
             cancel = state.pending is not None and _normal(text) in CANCEL_WORDS
@@ -152,20 +165,28 @@ class ChatService:
     async def handle_action(
         self, update_id: int, user_id: int, action: UserAction, today: date, *, source="button"
     ) -> Outcome:
-        if isinstance(action, ListExercises):
+        if isinstance(action, (ListExercises, ListDays, OpenDay)):
             async with self.uow(read_only=True) as uow:
-                return Outcome((await self._exercises(uow, user_id, today, action.offset),))
-        if isinstance(action, ListDays):
-            async with self.uow(read_only=True) as uow:
-                return Outcome((await self._days(uow, user_id, today, action.offset),))
-        if isinstance(action, (OpenDay, Refresh)):
+                has_pending = (await uow.chat.get(user_id)).pending is not None
+                if isinstance(action, ListExercises):
+                    view: View = await self._exercises(uow, user_id, today, action.offset)
+                elif isinstance(action, ListDays):
+                    view = await self._days(uow, user_id, today, action.offset)
+                else:
+                    day = min(action.date or today, today)
+                    view = await self._card(uow, user_id, today, None, day=day)
+            if has_pending:
+                async with self.uow() as uow:
+                    await uow.lock_user(user_id)
+                    state = await uow.chat.get(user_id)
+                    if state.pending is not None:
+                        state.pending = None
+                        await uow.chat.save(user_id, state)
+            return Outcome((view,))
+        if isinstance(action, Refresh):
             async with self.uow(read_only=True) as uow:
                 state = (await uow.chat.get(user_id)).for_day(today)
-                if isinstance(action, OpenDay):
-                    day = min(action.date or today, today)
-                    card = await self._card(uow, user_id, today, None, day=day)
-                else:
-                    card = await self._card(uow, user_id, today, state.focus, warning=STALE_BUTTON)
+                card = await self._card(uow, user_id, today, state.focus, warning=STALE_BUTTON)
                 return Outcome((card,))
         replayed = await self.replay(update_id, user_id, today)
         if replayed is not None:
@@ -236,6 +257,8 @@ class ChatService:
                     state.coach_spoke_last = False
                     await uow.chat.save(user_id, state)
                     record: dict[str, Any] = {"journal": True}
+                    if understood.coach:
+                        record["coach_pending"] = True
                     asked_day = any(o.action is Action.DAY for o in understood.operations)
                     if asked_day and isinstance(view, CardView) and view.exercise is None:
                         record["day"] = view.date.isoformat()  # a replay shows the same day
@@ -243,7 +266,9 @@ class ChatService:
             except _Replayed:
                 return await self.replay(update_id, user_id, today) or Outcome(())
         if understood.coach:
-            views.append(await self._coach(update_id, user_id, text, today, source))
+            views.append(
+                await self._coach(update_id, user_id, text, today, source, journal_done=journal)
+            )
         return Outcome(tuple(views), saved)
 
     async def _journal(
@@ -337,7 +362,9 @@ class ChatService:
         )
         return card, bool(changes)
 
-    async def _coach(self, update_id, user_id, text, today, source) -> View:
+    async def _coach(
+        self, update_id, user_id, text, today, source, *, journal_done: bool = False
+    ) -> View:
         try:
             reply = await self.coach.reply(user_id, text, today)
         except CoachError as error:
@@ -350,7 +377,10 @@ class ChatService:
                                       reason=COACH_FAILED, input_type=source)
                     await uow.updates.put(update_id, user_id, {"journal": False,
                                                                "failure": COACH_FAILED})
-            return MessageView(COACH_FAILED, live=True)
+                elif not saved.get("coach") and not saved.get("failure"):
+                    await self._event(uow, user_id, "processing_failed", update_id, today, today,
+                                      reason=COACH_FAILED, input_type=source)
+            return MessageView(COACH_FAILED, live=not journal_done)
         async with self.uow() as uow:
             await uow.lock_user(user_id)
             saved = await uow.updates.get(update_id, user_id)
@@ -362,9 +392,9 @@ class ChatService:
             await uow.chat.save(user_id, state)
             await self._event(uow, user_id, "coach_answered", update_id, today, today,
                               input_type=source)
-            await uow.updates.put(
-                update_id, user_id, {"journal": False, **(saved or {}), "coach": reply.answer}
-            )
+            updated = {"journal": False, **(saved or {}), "coach": reply.answer}
+            updated.pop("coach_pending", None)
+            await uow.updates.put(update_id, user_id, updated)
         return MessageView(reply.answer)
 
     async def _choose(self, update_id, user_id, action: ChooseOption, today) -> Outcome:
@@ -406,6 +436,11 @@ class ChatService:
                                     touched={change.entry.id})
             return Outcome((card,), saved=True)
         if isinstance(action, CancelPending):
+            if action.pending_id is not None and (
+                state.pending is None or state.pending.id != action.pending_id
+            ):
+                card = await self._card(uow, user_id, today, state.focus, warning=STALE_QUESTION)
+                return Outcome((card,))
             notice = "Ввод отменён." if state.pending else "Отменять нечего."
             state.pending = None
             return Outcome((await self._card(uow, user_id, today, state.focus, notices=[notice]),))

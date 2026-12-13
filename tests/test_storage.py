@@ -1,13 +1,22 @@
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy import CheckConstraint, select, text
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.schema import CreateIndex
 
 from gym.application.coach import CoachService
+from gym.application.journal import JournalService
 from gym.application.ports import HistoryQuery
 from gym.domain.workout import Entry, Operation, WorkoutSet
-from gym.infrastructure.db.tables import EntryRow, RevisionRow, UserRow
+from gym.infrastructure.db.tables import (
+    EntryRow,
+    ProcessedUpdateRow,
+    ProgramRow,
+    RevisionRow,
+    UserRow,
+)
 from conftest import D1, D2, D3, new_owner
 
 
@@ -146,3 +155,156 @@ async def test_coach_search_is_owner_scoped_bounded_and_paged(uow):
     assert (await coach.search(owner, today, HistoryQuery(D2, D1)))["error"]
     assert (await coach.search(owner, today, HistoryQuery(date(2025, 1, 1), today)))["error"]
     assert (await coach.search(owner, D1, HistoryQuery(D1, D2)))["error"]
+
+
+def test_schema_defines_program_status_check_and_partial_indexes():
+    checks = {
+        c.name: str(c.sqltext)
+        for c in ProgramRow.__table__.constraints
+        if isinstance(c, CheckConstraint)
+    }
+    assert checks["ck_programs_status"] == "status IN ('pending', 'ready', 'failed')"
+
+    entry_indexes = {
+        idx.name: str(CreateIndex(idx).compile(dialect=postgresql.dialect()))
+        for idx in EntryRow.__table__.indexes
+    }
+    assert entry_indexes["ix_entries_active_user_date"] == (
+        "CREATE INDEX ix_entries_active_user_date ON entries "
+        "(user_id, training_date DESC) WHERE deleted_at IS NULL"
+    )
+
+    revision_indexes = {
+        idx.name: str(CreateIndex(idx).compile(dialect=postgresql.dialect()))
+        for idx in RevisionRow.__table__.indexes
+    }
+    assert revision_indexes["ix_entry_revisions_active_user_id"] == (
+        "CREATE INDEX ix_entry_revisions_active_user_id ON entry_revisions "
+        "(user_id, id DESC) WHERE undone_at IS NULL"
+    )
+
+
+async def test_db_enforces_program_status_check_and_has_partial_indexes(uow):
+    owner = new_owner()
+    async with uow(read_only=True) as unit:
+        names = set(
+            await unit.session.scalars(
+                text(
+                    "SELECT indexname FROM pg_indexes WHERE indexname IN ("
+                    "'ix_entries_active_user_date', 'ix_entry_revisions_active_user_id')"
+                )
+            )
+        )
+    assert names == {"ix_entries_active_user_date", "ix_entry_revisions_active_user_id"}
+
+    with pytest.raises(IntegrityError):
+        async with uow() as unit:
+            await unit.lock_user(owner)
+            unit.session.add(
+                ProgramRow(
+                    user_id=owner,
+                    status="invalid",
+                    goal="сила",
+                    model="test",
+                    created_at=datetime(2026, 3, 10, tzinfo=timezone.utc),
+                )
+            )
+            await unit.session.flush()
+
+
+async def test_recent_revisions_with_entries_joins_and_filters(uow):
+    owner, other = new_owner(), new_owner()
+    first = await add(uow, owner, "Жим", D1, ws(60, 10))
+    second = await add(uow, owner, "Тяга", D2, ws(80, 8))
+    await add(uow, other, "Присед", D1, ws(100, 5))
+
+    async with uow() as unit:
+        revs = await unit.journal.recent_revisions(owner, 10)
+        assert len(revs) == 2
+        latest_rev_id, older_rev_id = revs[0].id, revs[1].id
+        await unit.journal.mark_undone(latest_rev_id)
+        before = second.snapshot()
+        second.delete()
+        await unit.journal.save(owner, second, Operation.UNDO, before)
+
+    async with uow(read_only=True) as unit:
+        paired = await unit.journal.recent_revisions_with_entries(owner, 10)
+        undoable = await JournalService().latest_undoable(unit, owner)
+    assert len(paired) == 1
+    revision, entry = paired[0]
+    assert revision.id == older_rev_id
+    assert entry.id == first.id and entry.exercise.name == "Жим"
+    assert entry.sets[0].kg == 60
+    assert undoable is not None and undoable.id == older_rev_id
+
+
+async def test_journal_span_returns_earliest_date_and_distinct_active_days(uow):
+    owner, other = new_owner(), new_owner()
+    async with uow(read_only=True) as unit:
+        assert await unit.journal.journal_span(owner, D3) == (None, 0)
+
+    await add(uow, owner, "Жим", D1, ws(60))
+    await add(uow, owner, "Тяга", D1, ws(50))
+    await add(uow, owner, "Жим", D2, ws(70), deleted=True)
+    await add(uow, owner, "Присед", D3, ws(100))
+    await add(uow, other, "Жим", date(2026, 3, 1), ws(40))
+
+    async with uow(read_only=True) as unit:
+        assert await unit.journal.journal_span(owner, D1) == (D1, 1)
+        assert await unit.journal.journal_span(owner, D2) == (D1, 1)
+        assert await unit.journal.journal_span(owner, D3) == (D1, 2)
+
+
+async def test_cleanup_updates_deletes_only_rows_before_cutoff(uow):
+    owner = new_owner()
+    cutoff = datetime(2020, 1, 10, 0, 0, tzinfo=timezone.utc)
+    old_id_1, old_id_2, boundary_id, newer_id = (
+        new_owner(), new_owner(), new_owner(), new_owner()
+    )
+    async with uow() as unit:
+        await unit.lock_user(owner)
+        unit.session.add_all([
+            ProcessedUpdateRow(
+                update_id=old_id_1, user_id=owner, result={"a": 1},
+                created_at=cutoff - timedelta(days=5),
+            ),
+            ProcessedUpdateRow(
+                update_id=old_id_2, user_id=owner, result={"a": 2},
+                created_at=cutoff - timedelta(seconds=1),
+            ),
+            ProcessedUpdateRow(
+                update_id=boundary_id, user_id=owner, result={"a": 3},
+                created_at=cutoff,
+            ),
+            ProcessedUpdateRow(
+                update_id=newer_id, user_id=owner, result={"a": 4},
+                created_at=cutoff + timedelta(hours=1),
+            ),
+        ])
+        await unit.session.flush()
+
+    async with uow() as unit:
+        deleted = await unit.updates.cleanup_updates(cutoff)
+    assert deleted == 2
+
+    async with uow(read_only=True) as unit:
+        assert await unit.updates.get(old_id_1, owner) is None
+        assert await unit.updates.get(old_id_2, owner) is None
+        assert await unit.updates.get(boundary_id, owner) == {"a": 3}
+        assert await unit.updates.get(newer_id, owner) == {"a": 4}
+
+    async with uow() as unit:
+        assert await unit.updates.cleanup_updates(cutoff) == 0
+
+
+async def test_program_finish_returns_bool_only_when_pending(uow):
+    owner = new_owner()
+    now = datetime(2026, 3, 10, 12, 0, tzinfo=timezone.utc)
+    async with uow() as unit:
+        await unit.lock_user(owner)
+        program = await unit.programs.create(owner, "сила", 3, "test/model", now)
+        assert await unit.programs.finish(program.id, "ready", "план") is True
+        assert await unit.programs.finish(program.id, "failed", None) is False
+    async with uow(read_only=True) as unit:
+        saved = await unit.programs.get(owner, program.id)
+    assert saved is not None and saved.status == "ready" and saved.text == "план"

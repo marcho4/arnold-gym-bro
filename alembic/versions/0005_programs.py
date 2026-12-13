@@ -24,6 +24,7 @@ def upgrade():
         sa.Column("model", sa.String(200), nullable=False),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("finished_at", sa.DateTime(timezone=True)),
+        sa.CheckConstraint("status IN ('pending', 'ready', 'failed')", name="ck_programs_status"),
     )
     op.create_index("ix_program_owner_created", "programs", ["user_id", "created_at"])
 

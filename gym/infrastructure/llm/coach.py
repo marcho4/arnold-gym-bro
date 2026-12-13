@@ -60,12 +60,13 @@ class LlmCoach:
         profile: dict[str, Any] = {}
         try:
             while True:
-                choice = await self.completions.create(
-                    messages,
-                    tools=[QUERY_TOOL, PROFILE_TOOL],
-                    tool_choice="auto" if calls < MAX_TOOL_CALLS else "none",
-                    parallel_tool_calls=False,
-                )
+                options: dict[str, Any] = {
+                    "tools": [QUERY_TOOL, PROFILE_TOOL],
+                    "tool_choice": "auto" if calls < MAX_TOOL_CALLS else "none",
+                }
+                if calls < MAX_TOOL_CALLS:
+                    options["parallel_tool_calls"] = False
+                choice = await self.completions.create(messages, **options)
                 message = choice["message"]
                 tool_calls = message.get("tool_calls")
                 if not tool_calls:

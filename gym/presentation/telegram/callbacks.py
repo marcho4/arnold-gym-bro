@@ -110,7 +110,7 @@ def decode(data: str | None) -> UserAction:
             item = OptionData.unpack(data)
             return ChooseOption(item.pid, item.i)
         if prefix == "c":
-            return CancelPending()
+            return CancelPending(CancelData.unpack(data).pid or None)
         if prefix == "d":
             return OpenDay(_day(DayData.unpack(data).day))
         if prefix == "w":

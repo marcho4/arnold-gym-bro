@@ -25,7 +25,7 @@ from ...application.views import (
 from . import status
 from .callbacks import decode
 from .filters import IsAdmin
-from .messenger import Messenger
+from .messenger import Messenger, safe_error
 from .voice import VoiceReader
 
 log = logging.getLogger(__name__)
@@ -128,7 +128,7 @@ class ChatHandlers:
                 try:
                     text = await self.voice.transcribe(bot, message.voice)
                 except VoiceReader.ERRORS as error:
-                    log.info("voice_failed error=%s", type(error).__name__)
+                    log.info("voice_failed %s", safe_error(error))
                     outcome = await self.chat.fail(update_id, user_id, day, VOICE_FAILED, "voice")
                 else:
                     outcome = await self.chat.handle_text(
@@ -216,9 +216,9 @@ class AdminHandlers:
 
 
 async def on_error(event: ErrorEvent, bot: Bot) -> bool:
-    """Log the type only (transport errors may carry message text) and tell the user."""
+    """Log safe error metadata (transport errors may carry message text) and tell the user."""
     log.warning(
-        "update_failed update_id=%d error=%s", event.update.update_id, type(event.exception).__name__
+        "update_failed update_id=%d %s", event.update.update_id, safe_error(event.exception)
     )
     update = event.update
     chat = (

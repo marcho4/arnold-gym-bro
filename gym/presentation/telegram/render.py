@@ -1,7 +1,7 @@
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
-from html import escape
+from html import escape, unescape
 
 from aiogram.filters.callback_data import CallbackData
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -168,10 +168,11 @@ def _entry_lines(entry: EntryView) -> list[str]:
     return lines
 
 
-def _fit(text: str) -> Rendered | None:
-    return None if len(text) <= MAX_TEXT else Rendered(
-        _clip(re.sub(r"<[^>]+>", "", text), MAX_TEXT), html=False
-    )
+def _fit(text: str, markup: InlineKeyboardMarkup | None = None) -> Rendered | None:
+    if len(text) <= MAX_TEXT:
+        return None
+    plain = unescape(re.sub(r"<[^>]+>", "", text))
+    return Rendered(_clip(plain, MAX_TEXT), markup, html=False)
 
 
 def _head(view: CardView) -> list[str]:
@@ -225,8 +226,8 @@ def card(view: CardView) -> Rendered:
         ("📅 День", DayData(day=day_code(view.date))),
         ("📋 Упражнения", ListData(off=0)),
     ]]
-    text = "\n".join(lines)
-    return _fit(text) or Rendered(text, _keyboard(rows))
+    text, markup = "\n".join(lines), _keyboard(rows)
+    return _fit(text, markup) or Rendered(text, markup)
 
 
 def day_card(view: CardView) -> Rendered:
@@ -265,8 +266,8 @@ def day_card(view: CardView) -> Rendered:
                       DayData(day=day_code(view.later))))
     rows.append(steps)
     rows.append([("📅 Тренировки", DaysData(off=0)), ("📋 Упражнения", ListData(off=0))])
-    text = "\n".join(lines)
-    return _fit(text) or Rendered(text, _keyboard(rows))
+    text, markup = "\n".join(lines), _keyboard(rows)
+    return _fit(text, markup) or Rendered(text, markup)
 
 
 def days(view: DaysView) -> Rendered:
@@ -296,8 +297,8 @@ def days(view: DaysView) -> Rendered:
     if view.has_more:
         navigation.append(("Раньше →", DaysData(off=view.offset + view.page_size)))
     rows += [navigation, [("📋 Упражнения", ListData(off=0))]]
-    text = "\n".join(lines)
-    return _fit(text) or Rendered(text, _keyboard(rows))
+    text, markup = "\n".join(lines), _keyboard(rows)
+    return _fit(text, markup) or Rendered(text, markup)
 
 
 def exercises(view: ExercisesView) -> Rendered:
@@ -342,8 +343,8 @@ def history(view: HistoryView) -> Rendered:
     if view.has_more:
         navigation.append(("Раньше →", HistoryData(ex=view.exercise_id, off=view.offset + view.page_size)))
     rows = [navigation, [("⬅️ К упражнению", ExerciseData(ex=view.exercise_id))]]
-    text = "\n".join(lines)
-    return _fit(text) or Rendered(text, _keyboard(rows))
+    text, markup = "\n".join(lines), _keyboard(rows)
+    return _fit(text, markup) or Rendered(text, markup)
 
 
 def question(view: QuestionView) -> Rendered:
@@ -391,8 +392,8 @@ def program(view: ProgramView) -> Rendered:
         if view.goal and view.available_on is None and not view.generating:
             label = "✨ Новая программа" if view.program_id else "✨ Составить программу"
             rows.append([(label, ProgramData(act="p"))])
-    text = "\n".join(lines)
-    return _fit(text) or Rendered(text, _keyboard(rows))
+    text, markup = "\n".join(lines), _keyboard(rows)
+    return _fit(text, markup) or Rendered(text, markup)
 
 
 def render(view: View) -> Rendered:

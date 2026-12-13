@@ -1,9 +1,13 @@
+import asyncio
 import json
-from datetime import date
+import wave
+from contextlib import asynccontextmanager
+from datetime import date, timedelta
 
 import httpx
 import pytest
 
+from gym.application.coach import HISTORY_LIMIT, CoachService
 from gym.application.commands import (
     Action,
     EntryBrief,
@@ -13,15 +17,19 @@ from gym.application.commands import (
 from gym.application.ports import (
     CoachContext,
     CoachError,
+    CoachMemory,
+    CoachReply,
     HistoryQuery,
     InterpreterError,
+    ProgramContext,
     SpeechError,
 )
-from gym.domain.workout import LoadKind, WorkoutSet
-from gym.infrastructure.llm.client import ChatCompletions, retry_delay
-from gym.infrastructure.llm.coach import PARTIAL, LlmCoach
+from gym.domain.workout import Entry, Exercise, LoadKind, WorkoutSet
+from gym.infrastructure.llm.client import ChatCompletions, GatewayError, retry_delay
+from gym.infrastructure.llm.coach import MAX_TOOL_CALLS, PARTIAL, LlmCoach
 from gym.infrastructure.llm.interpreter import SCHEMA, LlmInterpreter
-from gym.infrastructure.speech import HttpSpeechToText
+from gym.infrastructure.llm.program import MAX_TOKENS as PROGRAM_MAX_TOKENS, LlmProgramWriter
+from gym.infrastructure.speech import RATE as SPEECH_RATE, HttpSpeechToText
 
 TODAY = date(2026, 3, 10)
 
@@ -288,3 +296,151 @@ async def test_speech_failures_raise_speech_error(ogg, audio, response):
                 ogg if audio == "ogg" else audio
             )
     assert len(seen) == (1 if response else 0)
+
+
+@pytest.mark.parametrize(
+    "error_cls",
+    [httpx.ConnectError, httpx.RemoteProtocolError],
+)
+async def test_transient_connection_and_protocol_errors_retry_once(monkeypatch, error_cls):
+    delays = []
+
+    async def sleep(seconds):
+        delays.append(seconds)
+
+    monkeypatch.setattr("gym.infrastructure.llm.client.asyncio.sleep", sleep)
+    client, seen = gateway(error_cls("secret-internal-detail"), completion(interpretation(coach=True)))
+    async with client:
+        result = await LlmInterpreter(ChatCompletions(client, "http://x", "", "m")).interpret("?", CONTEXT)
+    assert result.coach and len(seen) == 2 and delays == [0.25]
+
+    delays.clear()
+    client, seen = gateway(error_cls("secret-body-1"), error_cls("secret-body-2"))
+    async with client:
+        with pytest.raises(GatewayError) as exc_info:
+            await ChatCompletions(client, "http://x", "", "m").create([{"role": "user", "content": "hi"}])
+    assert len(seen) == 2 and delays == [0.25]
+    assert str(exc_info.value) == "gateway request failed"
+    assert "secret-body" not in str(exc_info.value)
+
+
+async def test_coach_omits_parallel_tool_calls_when_tool_choice_is_none():
+    responses = [
+        completion(tool_calls=[call("update_profile", PROFILE_NULLS, f"c{n}")], finish="tool_calls")
+        for n in range(MAX_TOOL_CALLS)
+    ]
+    responses.append(completion("Итоговый ответ тренера."))
+    client, seen = gateway(*responses)
+
+    async def search(query):
+        raise AssertionError("must not read")
+
+    async with client:
+        reply = await LlmCoach(ChatCompletions(client, "http://x", "", "m")).reply(
+            "?", COACH_CONTEXT, search
+        )
+    assert reply.answer == "Итоговый ответ тренера."
+    assert len(seen) == MAX_TOOL_CALLS + 1
+    for req in seen[:-1]:
+        body = json.loads(req.content)
+        assert body["tool_choice"] == "auto"
+        assert body["parallel_tool_calls"] is False
+    final_body = json.loads(seen[-1].content)
+    assert final_body["tool_choice"] == "none"
+    assert "parallel_tool_calls" not in final_body
+
+
+async def test_program_writer_effort_modes():
+    context = ProgramContext(
+        today=TODAY, goal="сила", days_per_week=3, profile={}, metrics={}, workouts=[],
+        workouts_scope={}, previous_program=None,
+    )
+    client, seen = gateway(
+        completion("  Программа 1  "),
+        completion("  Программа 2  "),
+        completion("  Программа 3  "),
+    )
+    async with client:
+        completions = ChatCompletions(client, "http://x", "k", "m")
+        assert await LlmProgramWriter(completions).write(context) == "Программа 1"
+        assert await LlmProgramWriter(completions, effort="medium").write(context) == "Программа 2"
+        assert await LlmProgramWriter(completions, effort=None).write(context) == "Программа 3"
+
+    default_body, custom_body, disabled_body = [json.loads(req.content) for req in seen]
+    assert default_body["reasoning"] == {"effort": "xhigh"}
+    assert default_body["max_tokens"] == PROGRAM_MAX_TOKENS
+    assert custom_body["reasoning"] == {"effort": "medium"}
+    assert "reasoning" not in disabled_body
+    assert disabled_body["max_tokens"] == PROGRAM_MAX_TOKENS
+
+
+@pytest.mark.parametrize(
+    ("total_entries", "expected_complete"),
+    [(HISTORY_LIMIT, True), (HISTORY_LIMIT + 1, False)],
+)
+async def test_coach_service_history_completeness(total_entries, expected_complete):
+    requested_limits = []
+    exercise = Exercise(id=1, name="Жим лёжа")
+    all_entries = [
+        Entry(exercise=exercise, date=TODAY - timedelta(days=i), sets=[WorkoutSet(reps=10, kg=60)])
+        for i in range(total_entries)
+    ]
+
+    class FakeJournal:
+        async def history(self, user_id, *, limit, until):
+            requested_limits.append(limit)
+            return all_entries[:limit]
+
+    class FakeCoachRepo:
+        async def get(self, user_id):
+            return CoachMemory()
+
+    class FakeUoW:
+        journal = FakeJournal()
+        coach = FakeCoachRepo()
+
+    @asynccontextmanager
+    async def uow_factory(*, read_only=False):
+        yield FakeUoW()
+
+    seen_contexts = []
+
+    class FakeCoach:
+        async def reply(self, text, context, search):
+            seen_contexts.append(context)
+            return CoachReply("ok")
+
+    service = CoachService(uow_factory, FakeCoach())
+    reply = await service.reply(1, "как дела?", TODAY)
+    assert reply.answer == "ok"
+    assert requested_limits == [HISTORY_LIMIT + 1]
+    (ctx,) = seen_contexts
+    assert ctx.history_scope["history_is_complete"] is expected_complete
+    assert ctx.history_scope["analyzed_records"] == HISTORY_LIMIT
+    assert ctx.history_scope["max_records"] == HISTORY_LIMIT
+
+
+async def test_audio_transcribe_offloads_file_io_to_thread(monkeypatch):
+    thread_calls = []
+    real_to_thread = asyncio.to_thread
+
+    async def spy_to_thread(func, /, *args, **kwargs):
+        thread_calls.append(getattr(func, "__name__", repr(func)))
+        return await real_to_thread(func, *args, **kwargs)
+
+    async def fake_convert(source, target):
+        assert source.read_bytes() == b"fake-ogg-bytes"
+        with wave.open(str(target), "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(SPEECH_RATE)
+            wav.writeframes(b"\x00\x00" * 160)
+
+    monkeypatch.setattr("gym.infrastructure.speech.asyncio.to_thread", spy_to_thread)
+    monkeypatch.setattr(HttpSpeechToText, "_convert", staticmethod(fake_convert))
+    client, seen = gateway(httpx.Response(200, json={"text": "  привет  "}))
+    async with client:
+        text = await HttpSpeechToText(client, "http://stt/v1", "k", "whisper").transcribe(b"fake-ogg-bytes")
+    assert text == "привет"
+    assert len(seen) == 1
+    assert thread_calls == ["write_bytes", "_read_wav"]
