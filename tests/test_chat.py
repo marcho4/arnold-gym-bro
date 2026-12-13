@@ -1,5 +1,3 @@
-"""Conversation use cases over the real database, with fake language models."""
-
 import asyncio
 
 import pytest

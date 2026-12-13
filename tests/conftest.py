@@ -1,7 +1,3 @@
-"""Shared fixtures: a migrated PostgreSQL database and fakes for the model ports."""
-
-from __future__ import annotations
-
 import itertools
 import secrets
 import subprocess

@@ -1,5 +1,3 @@
-"""LLM gateway and speech adapters against local HTTP fixtures."""
-
 import json
 from datetime import date
 

@@ -1,7 +1,3 @@
-"""A unit of work is one PostgreSQL transaction with the repositories bound to it."""
-
-from __future__ import annotations
-
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -32,7 +28,7 @@ class SqlUnitOfWork:
     def __init__(self, sessions: async_sessionmaker[AsyncSession], read_only: bool = False):
         self.sessions, self.read_only = sessions, read_only
 
-    async def __aenter__(self) -> SqlUnitOfWork:
+    async def __aenter__(self) -> "SqlUnitOfWork":
         self.session = self.sessions()
         try:
             if self.read_only:

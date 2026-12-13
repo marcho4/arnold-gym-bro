@@ -1,7 +1,3 @@
-"""What the interpreter understood from a message, and what it is shown to do so."""
-
-from __future__ import annotations
-
 from dataclasses import asdict, dataclass, field
 from datetime import date
 from enum import StrEnum
@@ -44,7 +40,7 @@ class SetSpec:
 class Operation:
     action: Action
     exercise: str | None = None
-    date: date | None = None
+    date: "date | None" = None
     sets: tuple[SetSpec, ...] = ()
     session_note: str | None = None
     plan: str | None = None
@@ -58,7 +54,7 @@ class Operation:
         return data
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> Operation:
+    def from_dict(cls, data: dict[str, Any]) -> "Operation":
         return cls(
             action=Action(data["action"]),
             exercise=data.get("exercise"),

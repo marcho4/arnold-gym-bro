@@ -1,7 +1,3 @@
-"""The coach model with two tools: read the journal and remember stated profile facts."""
-
-from __future__ import annotations
-
 import json
 from dataclasses import asdict
 from typing import Any

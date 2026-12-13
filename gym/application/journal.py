@@ -1,11 +1,3 @@
-"""Applying understood operations to the journal, and undoing them.
-
-Every method runs inside the caller's unit of work, so a message with several
-operations is saved completely or not at all.
-"""
-
-from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import date
 

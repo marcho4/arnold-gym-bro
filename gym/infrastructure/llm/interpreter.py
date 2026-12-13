@@ -1,7 +1,3 @@
-"""Turns a message into journal operations with one strict structured-output call."""
-
-from __future__ import annotations
-
 import json
 from datetime import date
 from typing import Any

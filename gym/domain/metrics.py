@@ -1,11 +1,3 @@
-"""Deterministic, unit-aware facts about a slice of the journal for the coach.
-
-Only the given active entries on or before ``today`` are described. The caller
-loads a bounded history, so these facts never claim to cover a whole lifetime.
-"""
-
-from __future__ import annotations
-
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
@@ -37,12 +29,6 @@ def _session(day: str, sets: list[WorkoutSet], kind: LoadKind) -> dict[str, Any]
 
 
 def summarize_workouts(entries: list[Entry], today: date) -> dict[str, Any]:
-    """Summarize entries without equating different load conventions.
-
-    A training day is a distinct date with at least one active entry. The 7 and
-    28 day windows include today. First/latest comparisons stay within one
-    exercise and one load kind; a higher load alone is not a strength estimate.
-    """
     dated = [entry for entry in entries if not entry.deleted]
     active = sorted((entry for entry in dated if entry.date <= today), key=lambda e: e.date)
     all_sets = [item for entry in active for item in entry.sets]

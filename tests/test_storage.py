@@ -1,5 +1,3 @@
-"""Repositories and the coach's read-only search against PostgreSQL."""
-
 from datetime import date
 
 import pytest

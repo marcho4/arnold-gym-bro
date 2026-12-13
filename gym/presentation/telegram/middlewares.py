@@ -1,7 +1,3 @@
-"""Per-user ordering and the whitelist, applied before any handler runs."""
-
-from __future__ import annotations
-
 import asyncio
 import logging
 from contextlib import suppress

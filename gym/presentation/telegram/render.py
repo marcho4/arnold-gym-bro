@@ -1,11 +1,3 @@
-"""Views as Telegram messages: HTML text and inline keyboards.
-
-User-supplied text (exercise names, notes, transcripts) is always escaped. Model
-answers are sent as plain text, so stray markup can never break a message.
-"""
-
-from __future__ import annotations
-
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta

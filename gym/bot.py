@@ -1,5 +1,3 @@
-"""Entry point: python -m gym.bot"""
-
 import asyncio
 import logging
 

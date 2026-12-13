@@ -57,3 +57,12 @@ def test_admin_ids(monkeypatch):
     monkeypatch.setenv("ADMIN_IDS", "@vasya")
     with pytest.raises(ValueError, match="ADMIN_IDS"):
         Settings.load()
+
+
+def test_jev_model_defaults_and_overrides(monkeypatch):
+    monkeypatch.delenv("JEV_MODEL", raising=False)
+    assert Settings.load().jev_model == "typesafe/jev-1.14"
+    monkeypatch.setenv("JEV_MODEL", "")
+    assert Settings.load().jev_model == "typesafe/jev-1.14"
+    monkeypatch.setenv("JEV_MODEL", "typesafe/jev-1.13")
+    assert Settings.load().jev_model == "typesafe/jev-1.13"

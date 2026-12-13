@@ -1,7 +1,3 @@
-"""Assembles routers, filters and middlewares into one dispatcher."""
-
-from __future__ import annotations
-
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 

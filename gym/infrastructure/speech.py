@@ -1,7 +1,3 @@
-"""Speech recognition: Telegram OGG → 16 kHz mono WAV (FFmpeg) → transcription API."""
-
-from __future__ import annotations
-
 import asyncio
 import tempfile
 import wave
@@ -18,7 +14,6 @@ RATE = 16000
 
 
 class HttpSpeechToText:
-    """Temporary audio files are always removed; transcripts are never logged."""
 
     def __init__(self, client: httpx.AsyncClient, base_url: str, api_key: str, model: str):
         self.client = client

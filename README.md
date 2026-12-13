@@ -56,6 +56,7 @@ docker compose logs bot
 | Переменные | Назначение |
 |---|---|
 | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | Базовый URL шлюза, Bearer-ключ и модель для `/chat/completions`. Модели нужна поддержка строгого `response_format.json_schema`, а для анализа — function calling (`tools`, `tool_choice`). |
+| `JEV_MODEL` | Модель-роутер TypeSafe Jev, которая отвечает типизированными решениями через `/systemone`. Использует `LLM_BASE_URL` и `LLM_API_KEY`. По умолчанию — `typesafe/jev-1.14`. Пока в обработку сообщений не подключена. |
 | `STT_BASE_URL`, `STT_API_KEY`, `STT_MODEL` | В режиме `api` задают базовый URL, Bearer-ключ и модель для `/audio/transcriptions`. Пустые URL и ключ независимо наследуются из настроек LLM. Шлюз должен поддерживать multipart WAV. Модель по умолчанию — `openai/whisper-large-v3`. |
 | `ADMIN_IDS` | Telegram ID администраторов через запятую. Пусто — бот отказывает всем, но сообщает каждому его ID. |
 | `APP_TIMEZONE` | Часовой пояс IANA для тренировочной даты. По умолчанию `Europe/Moscow`. |

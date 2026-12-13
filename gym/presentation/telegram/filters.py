@@ -1,7 +1,3 @@
-"""Event filters shared by the handlers."""
-
-from __future__ import annotations
-
 from aiogram.filters import Filter
 from aiogram.types import CallbackQuery, Message
 

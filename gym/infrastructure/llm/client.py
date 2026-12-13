@@ -1,7 +1,3 @@
-"""HTTP access to an OpenAI-compatible gateway. Content and keys are never logged."""
-
-from __future__ import annotations
-
 import asyncio
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime

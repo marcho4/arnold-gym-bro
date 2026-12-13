@@ -1,10 +1,3 @@
-"""Interfaces the use cases need from storage, language models and speech recognition.
-
-Infrastructure adapters implement these; the application never imports them.
-"""
-
-from __future__ import annotations
-
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
@@ -13,6 +6,7 @@ from typing import Any, Protocol
 
 from ..domain.workout import Entry, Exercise, Operation, Revision
 from .commands import InterpretContext, Interpretation
+from .routing import RouteContext, RouteDecision
 from .state import ChatState
 
 MAX_VOICE_BYTES = 8 * 1024 * 1024
@@ -32,6 +26,10 @@ class CoachError(ServiceError):
 
 
 class SpeechError(ServiceError):
+    pass
+
+
+class RouterError(ServiceError):
     pass
 
 
@@ -174,7 +172,7 @@ class UnitOfWork(Protocol):
     def savepoint(self) -> AbstractAsyncContextManager[None]:
         """Writes inside are undone if the block raises; the transaction goes on."""
 
-    async def __aenter__(self) -> UnitOfWork: ...
+    async def __aenter__(self) -> "UnitOfWork": ...
 
     async def __aexit__(self, *exc: object) -> None: ...
 
@@ -185,6 +183,10 @@ class UnitOfWorkFactory(Protocol):
 
 class Interpreter(Protocol):
     async def interpret(self, text: str, context: InterpretContext) -> Interpretation: ...
+
+
+class Router(Protocol):
+    async def route(self, text: str, context: RouteContext) -> RouteDecision: ...
 
 
 class Coach(Protocol):

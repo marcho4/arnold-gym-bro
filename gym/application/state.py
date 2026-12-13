@@ -1,7 +1,3 @@
-"""Per-chat conversation state: the exercise in focus, an open question, the live card."""
-
-from __future__ import annotations
-
 from dataclasses import asdict, dataclass, field
 from datetime import date, timedelta
 from typing import Any
@@ -39,7 +35,7 @@ class ChatState:
     live_message_id: int | None = None
     coach_spoke_last: bool = False
 
-    def for_day(self, today: date) -> ChatState:
+    def for_day(self, today: date) -> "ChatState":
         """Drop a focus chosen on an earlier day and questions older than a day."""
         focus = self.focus if self.focus and self.focus.set_on == today else None
         pending = self.pending
@@ -58,7 +54,7 @@ class ChatState:
         return data
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any] | None) -> ChatState:
+    def from_dict(cls, data: dict[str, Any] | None) -> "ChatState":
         data = data or {}
         focus = data.get("focus")
         pending = data.get("pending")

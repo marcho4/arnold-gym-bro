@@ -1,5 +1,3 @@
-"""Pure rules: sets, entries, revisions, names and coach metrics."""
-
 from datetime import date
 
 import pytest

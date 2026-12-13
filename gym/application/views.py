@@ -1,11 +1,3 @@
-"""What the user should see, and what they can press. Rendering is the transport's job.
-
-A *live* view is a working message: the transport keeps only the latest one in the
-chat and replaces it in place. Other views (coach answers, help) stay in history.
-"""
-
-from __future__ import annotations
-
 from dataclasses import dataclass
 from datetime import date
 
@@ -22,7 +14,7 @@ class EntryView:
     plan: str | None = None
 
     @classmethod
-    def of(cls, entry: Entry) -> EntryView:
+    def of(cls, entry: Entry) -> "EntryView":
         return cls(
             exercise_id=entry.exercise.id,
             exercise=entry.exercise.name,
@@ -143,7 +135,7 @@ class Undo:
 @dataclass(frozen=True)
 class OpenExercise:
     exercise_id: int
-    date: date | None = None
+    date: "date | None" = None
 
 
 @dataclass(frozen=True)
@@ -180,7 +172,7 @@ class CancelPending:
 
 @dataclass(frozen=True)
 class OpenDay:
-    date: date | None = None  # None: today
+    date: "date | None" = None  # None: today
 
 
 @dataclass(frozen=True)

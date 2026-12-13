@@ -1,7 +1,3 @@
-"""JSON shapes exchanged with the model, validated before anything is executed."""
-
-from __future__ import annotations
-
 from datetime import date
 from typing import Any, Literal
 

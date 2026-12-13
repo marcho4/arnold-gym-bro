@@ -4,6 +4,8 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.engine import URL
 
+DEFAULT_JEV_MODEL = "typesafe/jev-1.14"
+
 
 def database_url() -> str:
     return URL.create(
@@ -36,6 +38,7 @@ class Settings:
     stt_api_key: str
     stt_model: str
     admin_ids: frozenset[int] = frozenset()
+    jev_model: str = DEFAULT_JEV_MODEL
 
     @classmethod
     def load(cls):
@@ -60,4 +63,5 @@ class Settings:
             stt_api_key=stt_key,
             stt_model=stt_model,
             admin_ids=parse_ids(os.getenv("ADMIN_IDS", "")),
+            jev_model=os.getenv("JEV_MODEL") or DEFAULT_JEV_MODEL,
         )

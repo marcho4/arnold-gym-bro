@@ -1,7 +1,3 @@
-"""Visible progress: 👀 on the message right away, «печатает…» while working, 👌 once saved."""
-
-from __future__ import annotations
-
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 

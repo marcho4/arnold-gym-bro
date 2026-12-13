@@ -1,7 +1,3 @@
-"""Compact button payloads (Telegram allows 64 bytes) and their application actions."""
-
-from __future__ import annotations
-
 from datetime import date
 
 from aiogram.filters.callback_data import CallbackData

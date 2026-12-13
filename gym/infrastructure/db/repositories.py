@@ -1,11 +1,3 @@
-"""PostgreSQL implementations of the application's repositories.
-
-Every query is scoped to the owner. ORM rows never leave this module: callers
-receive domain objects and plain data.
-"""
-
-from __future__ import annotations
-
 from datetime import date
 from typing import Any
 

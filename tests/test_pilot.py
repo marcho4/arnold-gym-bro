@@ -1,5 +1,3 @@
-"""Exercise the published pilot query against PostgreSQL, including false positives."""
-
 import secrets
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path

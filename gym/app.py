@@ -1,7 +1,3 @@
-"""Composition root: the only place that knows every concrete class."""
-
-from __future__ import annotations
-
 import logging
 
 import httpx
@@ -26,11 +22,9 @@ ALLOWED_UPDATES = ["message", "callback_query"]
 
 
 async def run(settings: Settings, bot_class: type[Bot] = Bot) -> None:
-    if not settings.telegram_token or not settings.llm_api_key:
+    if not settings.telegram_token or not settings.llm_api_key or not settings.admin_ids:
         raise SystemExit("Заполните TELEGRAM_BOT_TOKEN и LLM_API_KEY в .env.")
-    if not settings.admin_ids:
-        # The bot still answers with the sender's ID so the owner can find theirs.
-        log.warning("ADMIN_IDS is empty: every user is denied")
+
     engine = create_async_engine(database_url(), pool_pre_ping=True)
     try:
         async with httpx.AsyncClient() as http, bot_class(settings.telegram_token) as bot:

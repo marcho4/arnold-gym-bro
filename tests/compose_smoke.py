@@ -1,5 +1,3 @@
-"""Local HTTP fixture and probes for the isolated production Compose smoke test."""
-
 import asyncio
 import json
 import signal

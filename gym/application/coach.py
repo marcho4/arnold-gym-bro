@@ -1,11 +1,3 @@
-"""The fitness coach: answers grounded in the journal, with a remembered profile.
-
-The model call runs outside any transaction. Its result is saved by the caller
-in the same transaction that records the handled update.
-"""
-
-from __future__ import annotations
-
 import json
 from datetime import date
 from typing import Any

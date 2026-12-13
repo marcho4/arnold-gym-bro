@@ -1,7 +1,3 @@
-"""The command menu next to the input field. Admins see the whitelist commands too."""
-
-from __future__ import annotations
-
 import logging
 
 from aiogram import Bot

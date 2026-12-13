@@ -1,7 +1,3 @@
-"""aiogram handlers: translate Telegram events into application calls and show the result."""
-
-from __future__ import annotations
-
 import logging
 from collections.abc import Callable
 from contextlib import suppress

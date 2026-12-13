@@ -1,12 +1,3 @@
-"""The conversation: messages and button presses become journal changes and views.
-
-Model calls run outside transactions. Each update is then handled in one
-transaction that writes the journal, the chat state, the analytics events and the
-handled-update record together, so a redelivered update is never applied twice.
-"""
-
-from __future__ import annotations
-
 import logging
 import secrets
 from dataclasses import replace

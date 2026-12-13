@@ -1,11 +1,3 @@
-"""Sets, daily exercise entries and the revisions that make every change undoable.
-
-An entry is one exercise on one training date. Deleting it keeps a tombstone, so a
-later save on the same date revives the row and undo can restore any state.
-"""
-
-from __future__ import annotations
-
 import datetime
 import math
 from dataclasses import dataclass, field, replace
@@ -101,7 +93,7 @@ class WorkoutSet:
         kg: Any = None,
         rir: Any = None,
         note: Any = None,
-    ) -> WorkoutSet:
+    ) -> "WorkoutSet":
         """A validated set; ``number`` only names the set in error messages."""
         prefix = f"Подход {number}"
         reps = _whole(reps)
@@ -137,7 +129,7 @@ class WorkoutSet:
         return cls(reps=reps, load=load, kg=kg, rir=rir, note=_text(note))
 
     @classmethod
-    def from_record(cls, record: dict[str, Any]) -> WorkoutSet:
+    def from_record(cls, record: dict[str, Any]) -> "WorkoutSet":
         """Trust a stored set: it was validated when it was written."""
         return cls(
             reps=record["reps"],
@@ -157,11 +149,11 @@ class WorkoutSet:
             "note": self.note,
         }
 
-    def working(self) -> WorkoutSet:
+    def working(self) -> "WorkoutSet":
         """Weight and repetitions only: what «как в прошлый раз» copies."""
         return replace(self, rir=None, note=None)
 
-    def patched(self, patch: SetPatch, number: int) -> WorkoutSet:
+    def patched(self, patch: SetPatch, number: int) -> "WorkoutSet":
         load = patch.load or self.load
         if patch.kg is not None:
             kg = patch.kg
@@ -276,7 +268,7 @@ class Entry:
     def delete(self) -> None:
         self.sets, self.session_note, self.plan, self.deleted = [], None, None, True
 
-    def copy_from(self, source: Entry, patches: list[tuple[int | None, SetPatch]]) -> None:
+    def copy_from(self, source: "Entry", patches: list[tuple[int | None, SetPatch]]) -> None:
         """Copy the working values of ``source`` sets, then apply explicit changes."""
         if not self.deleted and self.sets:
             raise DomainError(

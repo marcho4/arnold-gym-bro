@@ -1,7 +1,3 @@
-"""Downloading a Telegram voice note within the limits and turning it into text."""
-
-from __future__ import annotations
-
 from io import BytesIO
 
 from aiogram import Bot

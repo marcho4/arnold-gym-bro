@@ -1,12 +1,3 @@
-"""Puts views into the chat. Only one working card stays: a new one replaces the last.
-
-Buttons edit the message they belong to. A new live view from a typed or spoken
-message is sent at the bottom, and the previous live message is deleted, so the
-chat does not fill up with copies of the same card.
-"""
-
-from __future__ import annotations
-
 import logging
 from contextlib import suppress
 

@@ -1,5 +1,3 @@
-"""Telegram end to end: real aiogram dispatcher and database, fake wire and models."""
-
 import itertools
 import secrets
 from datetime import date, datetime, timedelta, timezone

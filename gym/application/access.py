@@ -1,7 +1,3 @@
-"""Who may use the bot: admins from settings plus friends stored in the database."""
-
-from __future__ import annotations
-
 from .ports import UnitOfWorkFactory
 
 

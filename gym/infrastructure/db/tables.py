@@ -1,7 +1,3 @@
-"""SQLAlchemy mapping of the PostgreSQL schema. Alembic migrations are the source of truth."""
-
-from __future__ import annotations
-
 from datetime import date, datetime, timezone
 from typing import Any
 
