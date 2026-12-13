@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 
 from aiogram import Bot
@@ -21,7 +21,7 @@ async def react(bot: Bot, message: Message, emoji: str | None) -> None:
 
 
 @asynccontextmanager
-async def working(bot: Bot, message: Message) -> AsyncIterator[None]:
+async def working(bot: Bot, message: Message) -> AsyncGenerator[None, None]:
     await react(bot, message, SEEN)
     async with ChatActionSender.typing(bot=bot, chat_id=message.chat.id):
         yield

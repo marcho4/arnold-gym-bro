@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from gym.application.ports import RouterError
-from gym.application.routing import Certainty, Route, RouteContext
+from gym.application.routing import Certainty, MessageIntent, Route, RouteContext
 from gym.infrastructure.llm.jev import JevRouter, SystemOne
 
 
@@ -19,11 +19,11 @@ def jev(*responses):
     return JevRouter(SystemOne(client, "https://gw.test/api/v1/", "key", "jev-test")), seen
 
 
-def choice(key, confidence=0.95, **probabilities):
+def choice(key, confidence=0.95, *, name="route", **probabilities):
     return httpx.Response(200, json={
         "model": "jev-test",
-        "answers": {"route": {"type": "choice", "choice": key, "confidence": confidence,
-                              "probabilities": probabilities or {key: confidence}}},
+        "answers": {name: {"type": "choice", "choice": key, "confidence": confidence,
+                           "probabilities": probabilities or {key: confidence}}},
         "usage": {"input_tokens": 120, "output_tokens": 0},
     })
 
@@ -38,7 +38,7 @@ async def test_routes_coach_question_and_sends_typed_request():
     assert decision.probabilities == {Route.COACH: 0.93, Route.JOURNAL: 0.05}
 
     request = seen[0]
-    assert str(request.url) == "https://gw.test/api/v1/systemone"
+    assert str(request.url) == "https://gw.test/api/alpha/decisions"
     assert request.headers["Authorization"] == "Bearer key"
     body = json.loads(request.content)
     assert body["model"] == "jev-test"
@@ -79,3 +79,28 @@ async def test_unusable_responses_raise_router_error(response):
     router, _ = jev(response)
     with pytest.raises(RouterError):
         await router.route("жим 60 на 10", RouteContext())
+
+
+async def test_classifies_intent_and_sends_all_criteria():
+    router, seen = jev(
+        choice("journal_add", 0.96, name="intent", journal_add=0.96, mixed=0.03, unknown=0.01)
+    )
+    result = await router.classify("жим лёжа 60 на 12", RouteContext())
+
+    assert result.intent is MessageIntent.JOURNAL_ADD
+    assert result.certainty is Certainty.HIGH
+    assert result.actionable is MessageIntent.JOURNAL_ADD
+    assert result.probabilities == {
+        MessageIntent.JOURNAL_ADD: 0.96,
+        MessageIntent.MIXED: 0.03,
+    }
+    question = json.loads(seen[0].content)["questions"]["intent"]
+    assert question["type"] == "choice"
+    assert set(question["criteria"]) == {intent.value for intent in MessageIntent}
+
+
+async def test_classify_cancel_requires_open_question():
+    router, _ = jev(choice("cancel", 0.99, name="intent"), choice("cancel", 0.99, name="intent"))
+    assert (await router.classify("отмена", RouteContext())).actionable is MessageIntent.UNCLEAR
+    opened = RouteContext(has_pending_question=True, pending_question="Сколько повторов?")
+    assert (await router.classify("отмена", opened)).actionable is MessageIntent.CANCEL

@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from sqlalchemy import select, text
@@ -66,7 +66,7 @@ class SqlUnitOfWork:
         await self.session.execute(select(UserRow.id).where(UserRow.id == user_id).with_for_update())
 
     @asynccontextmanager
-    async def savepoint(self) -> AsyncIterator[None]:
+    async def savepoint(self) -> AsyncGenerator[None, None]:
         async with self.session.begin_nested():
             yield
 

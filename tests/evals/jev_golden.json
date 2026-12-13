@@ -1,0 +1,621 @@
+[
+  {
+    "id": 1,
+    "text": "жим лёжа 60 на 12, 70 на 10, 70 на 8",
+    "expected": "journal_add",
+    "context": {}
+  },
+  {
+    "id": 2,
+    "text": "присед 80 три по восемь",
+    "expected": "journal_add",
+    "context": {}
+  },
+  {
+    "id": 3,
+    "text": "ещё один такой же",
+    "expected": "journal_add",
+    "context": {}
+  },
+  {
+    "id": 4,
+    "text": "разминка 40 на 12, потом 65 на 10 и 70 на 8 последний тяжело",
+    "expected": "journal_add",
+    "context": {}
+  },
+  {
+    "id": 5,
+    "text": "подтягивания 12 10 9 8",
+    "expected": "journal_add",
+    "context": {}
+  },
+  {
+    "id": 6,
+    "text": "гантели по 20 на 10 запас 2",
+    "expected": "journal_add",
+    "context": {}
+  },
+  {
+    "id": 7,
+    "text": "вчера тяга блока 55 на 12 и бицепс 15 на 12",
+    "expected": "journal_add",
+    "context": {}
+  },
+  {
+    "id": 8,
+    "text": "в следующий раз попробую 75 на 8",
+    "expected": "journal_add",
+    "context": {}
+  },
+  {
+    "id": 9,
+    "text": "плечо чуть побаливало на последних двух подходах",
+    "expected": "journal_session_note",
+    "context": {}
+  },
+  {
+    "id": 10,
+    "text": "румынская тяга 70 на 10, 80 на 8, 80 на 8 с паузой",
+    "expected": "journal_add",
+    "context": {}
+  },
+  {
+    "id": 11,
+    "text": "в последнем было 9, а не 8",
+    "expected": "journal_update",
+    "context": {}
+  },
+  {
+    "id": 12,
+    "text": "не 70, а 75 во втором подходе",
+    "expected": "journal_update",
+    "context": {}
+  },
+  {
+    "id": 13,
+    "text": "первый был разминочный",
+    "expected": "journal_update",
+    "context": {}
+  },
+  {
+    "id": 14,
+    "text": "исправь вес в первом на 65",
+    "expected": "journal_update",
+    "context": {}
+  },
+  {
+    "id": 15,
+    "text": "второй подход был рабочий, убери разминку",
+    "expected": "journal_update",
+    "context": {}
+  },
+  {
+    "id": 16,
+    "text": "поменяй заметку на «лёгкий вес, добавить в следующий раз»",
+    "expected": "journal_update",
+    "context": {}
+  },
+  {
+    "id": 17,
+    "text": "там было по 22.5 в каждой руке, а не 20",
+    "expected": "journal_update",
+    "context": {}
+  },
+  {
+    "id": 18,
+    "text": "в третьем запас был 1, не 3",
+    "expected": "journal_update",
+    "context": {}
+  },
+  {
+    "id": 19,
+    "text": "удали последний подход",
+    "expected": "journal_delete",
+    "context": {}
+  },
+  {
+    "id": 20,
+    "text": "убери второй подход",
+    "expected": "journal_delete",
+    "context": {}
+  },
+  {
+    "id": 21,
+    "text": "удали жим за сегодня",
+    "expected": "journal_delete",
+    "context": {}
+  },
+  {
+    "id": 22,
+    "text": "сотри эту запись целиком",
+    "expected": "journal_delete",
+    "context": {}
+  },
+  {
+    "id": 23,
+    "text": "удали первый и второй подходы",
+    "expected": "journal_delete",
+    "context": {}
+  },
+  {
+    "id": 24,
+    "text": "убери присед из вчерашней тренировки",
+    "expected": "journal_delete",
+    "context": {}
+  },
+  {
+    "id": 25,
+    "text": "как в прошлый раз",
+    "expected": "journal_repeat",
+    "context": {}
+  },
+  {
+    "id": 26,
+    "text": "то же самое, что тогда",
+    "expected": "journal_repeat",
+    "context": {}
+  },
+  {
+    "id": 27,
+    "text": "повтори прошлую тренировку жима",
+    "expected": "journal_repeat",
+    "context": {}
+  },
+  {
+    "id": 28,
+    "text": "как в прошлый раз, только в последнем 9",
+    "expected": "journal_repeat",
+    "context": {}
+  },
+  {
+    "id": 29,
+    "text": "сделал тягу так же как на прошлой неделе",
+    "expected": "journal_repeat",
+    "context": {}
+  },
+  {
+    "id": 30,
+    "text": "повтори прошлый присед, но первый разминочный",
+    "expected": "journal_repeat",
+    "context": {}
+  },
+  {
+    "id": 31,
+    "text": "что я делал на жиме?",
+    "expected": "journal_show_exercise",
+    "context": {}
+  },
+  {
+    "id": 32,
+    "text": "покажи тягу в наклоне",
+    "expected": "journal_show_exercise",
+    "context": {}
+  },
+  {
+    "id": 33,
+    "text": "жим лёжа",
+    "expected": "journal_show_exercise",
+    "context": {}
+  },
+  {
+    "id": 34,
+    "text": "какой у меня был последний присед?",
+    "expected": "journal_show_exercise",
+    "context": {}
+  },
+  {
+    "id": 35,
+    "text": "открой историю подтягиваний",
+    "expected": "journal_show_exercise",
+    "context": {}
+  },
+  {
+    "id": 36,
+    "text": "напомни веса в жиме гантелей",
+    "expected": "journal_show_exercise",
+    "context": {}
+  },
+  {
+    "id": 37,
+    "text": "что я делал вчера?",
+    "expected": "journal_show_day",
+    "context": {}
+  },
+  {
+    "id": 38,
+    "text": "покажи прошлую тренировку",
+    "expected": "journal_show_day",
+    "context": {}
+  },
+  {
+    "id": 39,
+    "text": "тренировка в понедельник",
+    "expected": "journal_show_day",
+    "context": {}
+  },
+  {
+    "id": 40,
+    "text": "что было 5 числа?",
+    "expected": "journal_show_day",
+    "context": {}
+  },
+  {
+    "id": 41,
+    "text": "покажи сегодняшнюю тренировку",
+    "expected": "journal_show_day",
+    "context": {}
+  },
+  {
+    "id": 42,
+    "text": "какие упражнения были позавчера",
+    "expected": "journal_show_day",
+    "context": {}
+  },
+  {
+    "id": 43,
+    "text": "отмени",
+    "expected": "journal_undo",
+    "context": {}
+  },
+  {
+    "id": 44,
+    "text": "верни как было",
+    "expected": "journal_undo",
+    "context": {}
+  },
+  {
+    "id": 45,
+    "text": "отмени последнее действие",
+    "expected": "journal_undo",
+    "context": {}
+  },
+  {
+    "id": 46,
+    "text": "ой, откати назад",
+    "expected": "journal_undo",
+    "context": {}
+  },
+  {
+    "id": 47,
+    "text": "убери то что только что записал",
+    "expected": "journal_undo",
+    "context": {}
+  },
+  {
+    "id": 48,
+    "text": "не надо",
+    "expected": "cancel",
+    "context": {
+      "has_pending_question": true,
+      "pending_question": "Для какого упражнения?"
+    }
+  },
+  {
+    "id": 49,
+    "text": "забудь",
+    "expected": "cancel",
+    "context": {
+      "has_pending_question": true,
+      "pending_question": "Сколько повторов?"
+    }
+  },
+  {
+    "id": 50,
+    "text": "отмена",
+    "expected": "cancel",
+    "context": {
+      "has_pending_question": true,
+      "pending_question": "Какое упражнение — «Жим»?"
+    }
+  },
+  {
+    "id": 51,
+    "text": "стоп, не записывай",
+    "expected": "cancel",
+    "context": {
+      "has_pending_question": true,
+      "pending_question": "Для какого упражнения?"
+    }
+  },
+  {
+    "id": 52,
+    "text": "нет, ничего не надо",
+    "expected": "cancel",
+    "context": {
+      "has_pending_question": true,
+      "pending_question": "Сколько килограмм?"
+    }
+  },
+  {
+    "id": 53,
+    "text": "как прошла моя неделя тренировок?",
+    "expected": "coach_progress",
+    "context": {}
+  },
+  {
+    "id": 54,
+    "text": "растёт ли у меня жим за последний месяц?",
+    "expected": "coach_progress",
+    "context": {}
+  },
+  {
+    "id": 55,
+    "text": "пора ли повышать рабочий вес в приседе?",
+    "expected": "coach_progress",
+    "context": {}
+  },
+  {
+    "id": 56,
+    "text": "оцени мой объём на спину за прошлый месяц",
+    "expected": "coach_progress",
+    "context": {}
+  },
+  {
+    "id": 57,
+    "text": "почему у меня застой в жиме лёжа?",
+    "expected": "coach_progress",
+    "context": {}
+  },
+  {
+    "id": 58,
+    "text": "как тебе вчерашняя тренировка, нормально поработал?",
+    "expected": "coach_progress",
+    "context": {}
+  },
+  {
+    "id": 59,
+    "text": "составь программу тренировок на 3 дня в неделю",
+    "expected": "coach_program",
+    "context": {}
+  },
+  {
+    "id": 60,
+    "text": "что мне лучше сделать завтра на спину и бицепс?",
+    "expected": "coach_program",
+    "context": {}
+  },
+  {
+    "id": 61,
+    "text": "помоги перейти с фулбоди на верх/низ",
+    "expected": "coach_program",
+    "context": {}
+  },
+  {
+    "id": 62,
+    "text": "как расписать прогрессию нагрузок в жиме на 6 недель?",
+    "expected": "coach_program",
+    "context": {}
+  },
+  {
+    "id": 63,
+    "text": "добавь в мою программу больше акцента на плечи",
+    "expected": "coach_program",
+    "context": {}
+  },
+  {
+    "id": 64,
+    "text": "какой сплит выбрать если хожу в зал 4 раза в неделю?",
+    "expected": "coach_program",
+    "context": {}
+  },
+  {
+    "id": 65,
+    "text": "как правильно делать румынскую тягу чтобы не болела поясница?",
+    "expected": "coach_technique",
+    "context": {}
+  },
+  {
+    "id": 66,
+    "text": "чем заменить жим штанги лёжа если занята скамья?",
+    "expected": "coach_technique",
+    "context": {}
+  },
+  {
+    "id": 67,
+    "text": "какой ширины хват лучше для подтягиваний на широчайшие?",
+    "expected": "coach_technique",
+    "context": {}
+  },
+  {
+    "id": 68,
+    "text": "нужно ли опускать гриф до груди в жиме?",
+    "expected": "coach_technique",
+    "context": {}
+  },
+  {
+    "id": 69,
+    "text": "в чём разница между тягой в наклоне и тягой в хаммере?",
+    "expected": "coach_technique",
+    "context": {}
+  },
+  {
+    "id": 70,
+    "text": "колени заваливаются внутрь на приседе, как исправить?",
+    "expected": "coach_technique",
+    "context": {}
+  },
+  {
+    "id": 71,
+    "text": "сколько белка мне нужно в день?",
+    "expected": "coach_nutrition",
+    "context": {}
+  },
+  {
+    "id": 72,
+    "text": "посчитай мне калории и БЖУ для похудения",
+    "expected": "coach_nutrition",
+    "context": {}
+  },
+  {
+    "id": 73,
+    "text": "стоит ли пить креатин и как его принимать?",
+    "expected": "coach_nutrition",
+    "context": {}
+  },
+  {
+    "id": 74,
+    "text": "что лучше поесть за час до силовой тренировки?",
+    "expected": "coach_nutrition",
+    "context": {}
+  },
+  {
+    "id": 75,
+    "text": "нужен ли протеин если я и так ем мясо и творог?",
+    "expected": "coach_nutrition",
+    "context": {}
+  },
+  {
+    "id": 76,
+    "text": "какой дефицит калорий безопасен чтобы не терять мышцы?",
+    "expected": "coach_nutrition",
+    "context": {}
+  },
+  {
+    "id": 77,
+    "text": "болит правое плечо после жима, что делать?",
+    "expected": "coach_recovery",
+    "context": {}
+  },
+  {
+    "id": 78,
+    "text": "плохо спал 4 часа, стоит сегодня идти в зал?",
+    "expected": "coach_recovery",
+    "context": {}
+  },
+  {
+    "id": 79,
+    "text": "мышцы ног всё ещё сильно забиты с понедельника",
+    "expected": "coach_recovery",
+    "context": {}
+  },
+  {
+    "id": 80,
+    "text": "нужна ли разгрузочная неделя после 8 недель тренировок?",
+    "expected": "coach_recovery",
+    "context": {}
+  },
+  {
+    "id": 81,
+    "text": "поясница ноет после становой, как восстановиться?",
+    "expected": "coach_recovery",
+    "context": {}
+  },
+  {
+    "id": 82,
+    "text": "чувствую постоянную усталость, может перетрен?",
+    "expected": "coach_recovery",
+    "context": {}
+  },
+  {
+    "id": 83,
+    "text": "я вешу 82 кг, рост 180",
+    "expected": "coach_profile",
+    "context": {}
+  },
+  {
+    "id": 84,
+    "text": "моя цель — набрать 5 кг сухой массы",
+    "expected": "coach_profile",
+    "context": {}
+  },
+  {
+    "id": 85,
+    "text": "мне 31 год, тренируюсь уже 2 года",
+    "expected": "coach_profile",
+    "context": {}
+  },
+  {
+    "id": 86,
+    "text": "у меня дома только гантели до 24 кг и турник",
+    "expected": "coach_profile",
+    "context": {}
+  },
+  {
+    "id": 87,
+    "text": "у меня грыжа в пояснице, осевую нагрузку нельзя",
+    "expected": "coach_profile",
+    "context": {}
+  },
+  {
+    "id": 88,
+    "text": "привет, как дела?",
+    "expected": "coach_general",
+    "context": {}
+  },
+  {
+    "id": 89,
+    "text": "да, давай так и сделаем",
+    "expected": "coach_general",
+    "context": {
+      "coach_spoke_last": true
+    }
+  },
+  {
+    "id": 90,
+    "text": "нет сил сегодня, замотивируй меня пойти в зал",
+    "expected": "coach_general",
+    "context": {}
+  },
+  {
+    "id": 91,
+    "text": "спасибо за совет!",
+    "expected": "coach_general",
+    "context": {
+      "coach_spoke_last": true
+    }
+  },
+  {
+    "id": 92,
+    "text": "а вообще сколько времени должна длиться тренировка?",
+    "expected": "coach_general",
+    "context": {}
+  },
+  {
+    "id": 93,
+    "text": "жим 60 на 10, 70 на 8 — пора повышать вес?",
+    "expected": "mixed",
+    "context": {}
+  },
+  {
+    "id": 94,
+    "text": "запиши присед 90 на 5, и подскажи почему сводит икры",
+    "expected": "mixed",
+    "context": {}
+  },
+  {
+    "id": 95,
+    "text": "сделал тягу 65 на 10 три подхода, оцени прогресс за месяц",
+    "expected": "mixed",
+    "context": {}
+  },
+  {
+    "id": 96,
+    "text": "подтягивания 10 10 8, кстати сколько белка мне есть?",
+    "expected": "mixed",
+    "context": {}
+  },
+  {
+    "id": 97,
+    "text": "абырвалг фывапролд",
+    "expected": "unclear",
+    "context": {}
+  },
+  {
+    "id": 98,
+    "text": "какая завтра погода в Москве?",
+    "expected": "unclear",
+    "context": {}
+  },
+  {
+    "id": 99,
+    "text": "60 на",
+    "expected": "unclear",
+    "context": {}
+  },
+  {
+    "id": 100,
+    "text": "купи молоко по дороге домой",
+    "expected": "unclear",
+    "context": {}
+  }
+]
