@@ -11,6 +11,7 @@ USER_COMMANDS = [
     BotCommand(command="yesterday", description="Тренировка за вчера"),
     BotCommand(command="days", description="Тренировки по дням"),
     BotCommand(command="exercises", description="Мои упражнения и история"),
+    BotCommand(command="program", description="Программа тренировок под цель"),
     BotCommand(command="undo", description="Отменить последнее изменение"),
     BotCommand(command="cancel", description="Сбросить незаконченный ввод"),
     BotCommand(command="help", description="Что умеет бот и примеры фраз"),

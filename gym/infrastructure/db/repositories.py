@@ -1,11 +1,11 @@
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...application.ports import CoachMemory, HistoryQuery
+from ...application.ports import CoachMemory, HistoryQuery, Program
 from ...application.state import ChatState
 from ...domain.naming import normalize_name
 from ...domain.workout import Entry, Exercise, Operation, Revision, WorkoutSet
@@ -16,6 +16,7 @@ from .tables import (
     EntryRow,
     EventRow,
     ProcessedUpdateRow,
+    ProgramRow,
     RevisionRow,
     StationRow,
     utcnow,
@@ -364,4 +365,61 @@ class SqlAccessRepository:
             await self.session.scalars(
                 select(AllowedUserRow.user_id).order_by(AllowedUserRow.created_at)
             )
+        )
+
+
+def _program(row: ProgramRow) -> Program:
+    return Program(
+        id=row.id,
+        status=row.status,
+        goal=row.goal,
+        days_per_week=row.days_per_week,
+        text=row.text,
+        created_at=row.created_at,
+        finished_at=row.finished_at,
+    )
+
+
+class SqlProgramRepository:
+    def __init__(self, session: AsyncSession):
+        self.session = session
+
+    async def latest(self, user_id: int, status: str | None = None) -> Program | None:
+        query = select(ProgramRow).where(ProgramRow.user_id == user_id)
+        if status is not None:
+            query = query.where(ProgramRow.status == status)
+        row = await self.session.scalar(
+            query.order_by(ProgramRow.created_at.desc(), ProgramRow.id.desc()).limit(1)
+        )
+        return _program(row) if row else None
+
+    async def get(self, user_id: int, program_id: int) -> Program | None:
+        row = await self.session.scalar(
+            select(ProgramRow).where(ProgramRow.id == program_id, ProgramRow.user_id == user_id)
+        )
+        return _program(row) if row else None
+
+    async def create(
+        self, user_id: int, goal: str, days_per_week: int | None, model: str, now: datetime
+    ) -> Program:
+        row = ProgramRow(
+            user_id=user_id, status="pending", goal=goal, days_per_week=days_per_week,
+            model=model, created_at=now,
+        )
+        self.session.add(row)
+        await self.session.flush()
+        return _program(row)
+
+    async def finish(self, program_id: int, status: str, text: str | None) -> None:
+        await self.session.execute(
+            update(ProgramRow)
+            .where(ProgramRow.id == program_id, ProgramRow.status == "pending")
+            .values(status=status, text=text, finished_at=utcnow())
+        )
+
+    async def fail_pending(self) -> None:
+        await self.session.execute(
+            update(ProgramRow)
+            .where(ProgramRow.status == "pending")
+            .values(status="failed", finished_at=utcnow())
         )

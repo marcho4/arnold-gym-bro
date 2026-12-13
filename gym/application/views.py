@@ -115,7 +115,26 @@ class HelpView:
     live: bool = False
 
 
-View = CardView | ExercisesView | HistoryView | DaysView | QuestionView | MessageView | HelpView
+@dataclass(frozen=True)
+class ProgramView:
+    """The saved program, the monthly limit and the way to a new one."""
+
+    today: date
+    goal: str | None
+    program_id: int | None = None      # the latest ready program
+    program_date: date | None = None
+    available_on: date | None = None   # None: a new program can be made now
+    generating: bool = False
+    picking: bool = False              # choosing how many days a week
+    warning: str | None = None         # too little journal for a good program
+    notice: str | None = None
+    live: bool = True
+
+
+View = (
+    CardView | ExercisesView | HistoryView | DaysView | QuestionView | MessageView | HelpView
+    | ProgramView
+)
 
 
 @dataclass(frozen=True)
@@ -184,3 +203,29 @@ UserAction = (
     Undo | OpenExercise | RepeatLast | OpenHistory | ListExercises | ListDays | ChooseOption
     | CancelPending | OpenDay | Refresh
 )
+
+
+# The generated training program.
+
+
+@dataclass(frozen=True)
+class OpenProgram:
+    pass
+
+
+@dataclass(frozen=True)
+class ShowProgram:
+    pass
+
+
+@dataclass(frozen=True)
+class PickProgram:
+    pass
+
+
+@dataclass(frozen=True)
+class GenerateProgram:
+    days_per_week: int | None  # None: the coach chooses
+
+
+ProgramAction = OpenProgram | ShowProgram | PickProgram | GenerateProgram

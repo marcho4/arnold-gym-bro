@@ -11,6 +11,7 @@ from .repositories import (
     SqlCoachMemoryRepository,
     SqlEventLog,
     SqlJournalRepository,
+    SqlProgramRepository,
     SqlUpdateLog,
 )
 from .tables import UserRow, utcnow
@@ -43,6 +44,7 @@ class SqlUnitOfWork:
         self.events = SqlEventLog(self.session)
         self.updates = SqlUpdateLog(self.session)
         self.access = SqlAccessRepository(self.session)
+        self.programs = SqlProgramRepository(self.session)
         return self
 
     async def __aexit__(self, exc_type, exc, traceback) -> None:

@@ -15,6 +15,7 @@ from ...application.views import (
     HelpView,
     HistoryView,
     MessageView,
+    ProgramView,
     QuestionView,
     View,
 )
@@ -27,6 +28,7 @@ from .callbacks import (
     HistoryData,
     ListData,
     OptionData,
+    ProgramData,
     RepeatData,
     UndoData,
     day_code,
@@ -54,6 +56,8 @@ HELP = """<b>Арнольд — дневник тренировок и трен�
 
 Тренеру — обычным вопросом: «как растёт мой жим?», «составь программу на 3 дня».
 
+/program — подробная программа под вашу цель по вашему дневнику. Сохраняется, составляется раз в 30 дней; лучше после 2–3 недель записей.
+
 Вес без единицы — в кг. Уточняйте «на руку», «на сторону» или «свой вес». Ошиблись — нажмите «↩️ Отменить» под карточкой.
 
 Команды — в меню слева от поля ввода:
@@ -61,6 +65,7 @@ HELP = """<b>Арнольд — дневник тренировок и трен�
 /yesterday — тренировка за вчера
 /days — тренировки по дням
 /exercises — упражнения и история
+/program — моя программа тренировок
 /undo — отменить последнее изменение
 /cancel — сбросить незаконченный ввод
 
@@ -351,6 +356,45 @@ def question(view: QuestionView) -> Rendered:
     return Rendered("\n".join(lines), _keyboard(rows))
 
 
+def program(view: ProgramView) -> Rendered:
+    lines = []
+    if view.notice:
+        lines += [f"ℹ️ {escape(view.notice)}", ""]
+    lines.append("<b>🗓 Программа тренировок</b>")
+    if view.goal:
+        lines.append(f"Цель: {escape(_clip(view.goal, LONG_NOTE))}")
+    else:
+        lines.append("Цель не указана. Напишите /program и цель, например:")
+        lines.append("<i>/program набрать мышечную массу</i>")
+    lines.append(
+        f"Текущая программа — от {short_date(view.program_date, view.today)}."
+        if view.program_date else "Сохранённой программы пока нет."
+    )
+    if view.generating:
+        lines.append("⏳ Новая программа составляется, пришлю её отдельным сообщением.")
+    elif view.available_on:
+        lines.append(
+            f"Новую можно составить с {short_date(view.available_on, view.today)}: "
+            "программа генерируется раз в 30 дней."
+        )
+    if view.warning and not view.generating and view.available_on is None:
+        lines += ["", f"⚠️ {escape(view.warning)}"]
+    rows: list[list[tuple[str, CallbackData]]] = []
+    if view.picking:
+        lines += ["", "Сколько тренировок в неделю?"]
+        rows.append([(str(n), ProgramData(act="g", n=n)) for n in (2, 3, 4, 5, 6)])
+        rows.append([("🤖 На усмотрение тренера", ProgramData(act="g", n=0))])
+        rows.append([("✖️ Отмена", ProgramData(act="o"))])
+    else:
+        if view.program_id:
+            rows.append([("📋 Моя программа", ProgramData(act="s"))])
+        if view.goal and view.available_on is None and not view.generating:
+            label = "✨ Новая программа" if view.program_id else "✨ Составить программу"
+            rows.append([(label, ProgramData(act="p"))])
+    text = "\n".join(lines)
+    return _fit(text) or Rendered(text, _keyboard(rows))
+
+
 def render(view: View) -> Rendered:
     if isinstance(view, CardView):
         return card(view)
@@ -362,6 +406,8 @@ def render(view: View) -> Rendered:
         return days(view)
     if isinstance(view, QuestionView):
         return question(view)
+    if isinstance(view, ProgramView):
+        return program(view)
     if isinstance(view, HelpView):
         return Rendered(HELP)
     if isinstance(view, MessageView):

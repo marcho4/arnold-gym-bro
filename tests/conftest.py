@@ -18,7 +18,13 @@ from gym.application.commands import (
     SetSpec,
 )
 from gym.application.journal import JournalService
-from gym.application.ports import CoachContext, CoachReply, HistorySearch
+from gym.application.ports import (
+    CoachContext,
+    CoachReply,
+    HistorySearch,
+    ProgramContext,
+)
+from gym.application.program import ProgramService
 from gym.config import database_url
 from gym.domain.workout import LoadKind
 from gym.infrastructure.db.tables import EventRow
@@ -76,6 +82,24 @@ class FakeCoach:
         return reply
 
 
+class FakeWriter:
+    """Program texts queued in order; an unexpected generation fails the test."""
+
+    model = "test/program"
+
+    def __init__(self):
+        self.texts: list[str | Exception] = []
+        self.calls: list[ProgramContext] = []
+
+    async def write(self, context: ProgramContext) -> str:
+        self.calls.append(context)
+        assert self.texts, "unexpected program generation"
+        text = self.texts.pop(0)
+        if isinstance(text, Exception):
+            raise text
+        return text
+
+
 @pytest.fixture
 async def uow():
     engine = create_async_engine(database_url())
@@ -99,6 +123,8 @@ class Harness:
         self.chat = ChatService(
             uow, self.interpreter, JournalService(), CoachService(uow, self.coach)
         )
+        self.writer = FakeWriter()
+        self.programs = ProgramService(uow, self.writer)
         self.owner = new_owner()
         self.ids = itertools.count(secrets.randbelow(10**15))
         self.today = D1

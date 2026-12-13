@@ -6,10 +6,12 @@ from aiogram import Dispatcher, Router
 from ...application.access import AccessService
 from ...application.chat import ChatService
 from ...application.ports import SpeechToText
+from ...application.program import ProgramService
 from .filters import PrivateChat
 from .handlers import AdminHandlers, ChatHandlers, Clock, on_error
 from .messenger import Messenger
 from .middlewares import AccessMiddleware, UserLock
+from .program import ProgramHandlers
 from .voice import VoiceReader
 
 
@@ -21,6 +23,7 @@ def build_dispatcher(
     *,
     chat: ChatService,
     access: AccessService,
+    programs: ProgramService,
     speech: SpeechToText,
     zone: ZoneInfo,
     clock: Clock = utc_now,
@@ -35,6 +38,10 @@ def build_dispatcher(
     root.message.middleware(AccessMiddleware(access))
     root.callback_query.middleware(AccessMiddleware(access))
     AdminHandlers(access).register(root)
-    ChatHandlers(chat, VoiceReader(speech), Messenger(chat), zone, clock).register(root)
+    messenger = Messenger(chat)
+    program = ProgramHandlers(programs, access, messenger, zone, clock)
+    program.register(root)  # before the journal's catch-all command and button handlers
+    ChatHandlers(chat, VoiceReader(speech), messenger, zone, clock).register(root)
+    dp["program_handlers"] = program
     dp.include_router(root)
     return dp

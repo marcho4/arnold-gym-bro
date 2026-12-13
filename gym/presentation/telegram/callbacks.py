@@ -5,13 +5,18 @@ from aiogram.filters.callback_data import CallbackData
 from ...application.views import (
     CancelPending,
     ChooseOption,
+    GenerateProgram,
     ListDays,
     ListExercises,
     OpenDay,
     OpenExercise,
     OpenHistory,
+    OpenProgram,
+    PickProgram,
+    ProgramAction,
     Refresh,
     RepeatLast,
+    ShowProgram,
     Undo,
     UserAction,
 )
@@ -54,6 +59,25 @@ class DayData(CallbackData, prefix="d"):
 
 class DaysData(CallbackData, prefix="w"):
     off: int = 0
+
+
+class ProgramData(CallbackData, prefix="p"):
+    act: str  # o: open, s: show, p: pick days, g: generate
+    n: int = 0  # days a week for g; 0 lets the coach choose
+
+
+def decode_program(data: str | None) -> ProgramAction:
+    try:
+        item = ProgramData.unpack(data or "")
+    except (ValueError, TypeError):
+        return OpenProgram()
+    if item.act == "s":
+        return ShowProgram()
+    if item.act == "p":
+        return PickProgram()
+    if item.act == "g":
+        return GenerateProgram(item.n or None)
+    return OpenProgram()
 
 
 def day_code(day: date | None) -> int:

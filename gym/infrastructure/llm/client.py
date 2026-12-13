@@ -60,9 +60,16 @@ async def post(
 
 
 class ChatCompletions:
-    def __init__(self, client: httpx.AsyncClient, base_url: str, api_key: str, model: str):
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        base_url: str,
+        api_key: str,
+        model: str,
+        timeout: httpx.Timeout = HTTP_TIMEOUT,
+    ):
         self.client, self.url = client, base_url.rstrip("/") + "/chat/completions"
-        self.api_key, self.model = api_key, model
+        self.api_key, self.model, self.timeout = api_key, model, timeout
 
     async def create(self, messages: list[dict[str, Any]], **options: Any) -> dict[str, Any]:
         """The first choice of a completion; refusals and provider errors raise."""
@@ -70,6 +77,7 @@ class ChatCompletions:
             self.client,
             self.url,
             self.api_key,
+            timeout=self.timeout,
             json={"model": self.model, "stream": False, "messages": messages, **options},
         )
         try:

@@ -106,6 +106,7 @@ class Telegram:
         self.dp = build_dispatcher(
             chat=self.app.chat,
             access=self.access,
+            programs=self.app.programs,
             speech=HttpSpeechToText(self.http, "http://stt/v1", "", "m"),
             zone=ZoneInfo("Europe/Moscow"),
             clock=lambda: self.now,

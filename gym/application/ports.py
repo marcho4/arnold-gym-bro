@@ -1,7 +1,7 @@
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Protocol
 
 from ..domain.workout import Entry, Exercise, Operation, Revision
@@ -30,6 +30,10 @@ class SpeechError(ServiceError):
 
 
 class RouterError(ServiceError):
+    pass
+
+
+class ProgramError(ServiceError):
     pass
 
 
@@ -64,6 +68,31 @@ class CoachContext:
 class CoachReply:
     answer: str
     profile_updates: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Program:
+    id: int
+    status: str  # pending, ready or failed
+    goal: str
+    days_per_week: int | None  # what the user asked for; None lets the coach choose
+    text: str | None
+    created_at: datetime
+    finished_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class ProgramContext:
+    """Everything the program writer sees. It carries no name, username or Telegram ID."""
+
+    today: date
+    goal: str
+    days_per_week: int | None
+    profile: dict[str, Any]
+    metrics: dict[str, Any]
+    workouts: list[dict[str, Any]]
+    workouts_scope: dict[str, Any]
+    previous_program: str | None
 
 
 class JournalRepository(Protocol):
@@ -156,6 +185,23 @@ class AccessRepository(Protocol):
     async def all(self) -> list[int]: ...
 
 
+class ProgramRepository(Protocol):
+    async def latest(self, user_id: int, status: str | None = None) -> Program | None:
+        """The newest program, optionally only with the given status."""
+
+    async def get(self, user_id: int, program_id: int) -> Program | None: ...
+
+    async def create(
+        self, user_id: int, goal: str, days_per_week: int | None, model: str, now: datetime
+    ) -> Program: ...
+
+    async def finish(self, program_id: int, status: str, text: str | None) -> None:
+        """Close a pending program; a program already closed stays as it is."""
+
+    async def fail_pending(self) -> None:
+        """Mark every unfinished generation failed, as after a restart."""
+
+
 class UnitOfWork(Protocol):
     """One database transaction. Commits on a clean exit, rolls back on an error."""
 
@@ -165,6 +211,7 @@ class UnitOfWork(Protocol):
     events: EventLog
     updates: UpdateLog
     access: AccessRepository
+    programs: ProgramRepository
 
     async def lock_user(self, user_id: int) -> None:
         """Serialize every write of one user; creates the user on first contact."""
@@ -197,3 +244,9 @@ class Coach(Protocol):
 
 class SpeechToText(Protocol):
     async def transcribe(self, audio: bytes) -> str: ...
+
+
+class ProgramWriter(Protocol):
+    model: str
+
+    async def write(self, context: ProgramContext) -> str: ...

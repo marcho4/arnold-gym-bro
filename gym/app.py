@@ -8,11 +8,13 @@ from .application.access import AccessService
 from .application.chat import ChatService
 from .application.coach import CoachService
 from .application.journal import JournalService
+from .application.program import ProgramService
 from .config import Settings, database_url
 from .infrastructure.db.uow import SqlUnitOfWorkFactory
 from .infrastructure.llm.client import ChatCompletions
 from .infrastructure.llm.coach import LlmCoach
 from .infrastructure.llm.interpreter import LlmInterpreter
+from .infrastructure.llm.program import PROGRAM_TIMEOUT, LlmProgramWriter
 from .infrastructure.speech import HttpSpeechToText
 from .presentation.telegram import build_dispatcher
 from .presentation.telegram.menu import publish_commands
@@ -38,12 +40,18 @@ async def run(settings: Settings, bot_class: type[Bot] = Bot) -> None:
                 JournalService(),
                 CoachService(uow, LlmCoach(completions)),
             )
+            programs = ProgramService(uow, LlmProgramWriter(ChatCompletions(
+                http, settings.llm_base_url, settings.llm_api_key, settings.program_model,
+                timeout=PROGRAM_TIMEOUT,
+            )))
+            await programs.recover()
             speech = HttpSpeechToText(
                 http, settings.stt_base_url, settings.stt_api_key, settings.stt_model
             )
             dp = build_dispatcher(
                 chat=chat,
                 access=AccessService(uow, settings.admin_ids),
+                programs=programs,
                 speech=speech,
                 zone=settings.timezone,
             )
