@@ -33,13 +33,13 @@ from gym.infrastructure.db.uow import SqlUnitOfWorkFactory
 D1, D2, D3 = date(2026, 3, 10), date(2026, 3, 11), date(2026, 3, 12)
 
 
-def s(kg=None, reps=None, load=None, position=None, rir=None, note=None) -> SetSpec:
+def s(kg=None, reps=None, load=None, position=None, rir=None, note=None, is_warmup=None) -> SetSpec:
     """A set as the model would return it; a bare weight defaults to total kg."""
     if load is None and kg is not None:
         load = "kg"
     return SetSpec(
         position=position, kg=kg, reps=reps, load=LoadKind(load) if load else None,
-        rir=rir, note=note,
+        rir=rir, note=note, is_warmup=is_warmup,
     )
 
 

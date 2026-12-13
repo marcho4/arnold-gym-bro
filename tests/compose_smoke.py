@@ -29,7 +29,10 @@ def operation(kg, reps, exercise=None):
         "action": "add",
         "exercise": exercise,
         "date": None,
-        "sets": [{"position": None, "kg": kg, "reps": reps, "load": "kg", "rir": None, "note": None}],
+        "sets": [{
+            "position": None, "kg": kg, "reps": reps, "load": "kg",
+            "rir": None, "note": None, "is_warmup": False,
+        }],
         "session_note": None,
         "plan": None,
     }

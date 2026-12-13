@@ -139,6 +139,9 @@ async def test_the_model_gets_goal_workouts_and_safe_profile_only(bot):
                           "diet_preferences": "без молока", "name": "Иван"}
         await unit.coach.save(bot.owner, memory)
     await train(bot, 3)
+    await bot.say("разминка", said(
+        op("add", "Жим лёжа", s(40, 15, is_warmup=True), day=D1),
+    ))
     started = await bot.programs.start(bot.owner, None, NOW, unlimited=False)
     bot.writer.texts.append("программа")
     await bot.programs.run(bot.owner, started.program_id, D1)
@@ -148,9 +151,14 @@ async def test_the_model_gets_goal_workouts_and_safe_profile_only(bot):
     assert context.profile == {"age": 30, "equipment": "зал"}
     assert [w["date"] for w in context.workouts] == ["2026-03-08", "2026-03-09", "2026-03-10"]
     assert context.workouts[0]["sets"] == [
-        {"position": 1, "kg": 60, "reps": 10, "load_kind": "kg"}
+        {"position": 1, "kg": 60, "reps": 10, "load_kind": "kg", "is_warmup": False}
     ]
+    assert context.workouts[2]["sets"][1] == {
+        "position": 2, "kg": 40, "reps": 15, "load_kind": "kg", "is_warmup": True,
+    }
     assert context.metrics["totals"]["training_days"] == 3
+    assert context.metrics["totals"]["sets"] == 3
+    assert context.metrics["totals"]["warmup_sets"] == 1
     assert context.previous_program is None
     assert str(bot.owner) not in json.dumps(context.__dict__, default=str)
 

@@ -67,7 +67,8 @@ CONTEXT = InterpretContext(
     focus_exercise="Жим лёжа",
     focus_date=TODAY,
     focus=EntryBrief("Жим лёжа", TODAY, (
-        WorkoutSet(reps=12, kg=60), WorkoutSet(reps=8, kg=70, rir=1, note="тяжело"),
+        WorkoutSet(reps=12, kg=60, is_warmup=True),
+        WorkoutSet(reps=8, kg=70, rir=1, note="тяжело"),
     )),
     day_entries=(EntryBrief("Тяга", TODAY, (WorkoutSet(reps=12, load=LoadKind.BODYWEIGHT),)),),
     pending=PendingBrief(("жим 60 на",), "Сколько повторов?"),
@@ -77,7 +78,10 @@ CONTEXT = InterpretContext(
 async def test_interpreter_sends_numbered_focus_and_converts_operations():
     operation = {
         "action": "update", "exercise": None, "date": "2026-03-09",
-        "sets": [{"position": -1, "kg": None, "reps": 9, "load": None, "rir": None, "note": " "}],
+        "sets": [{
+            "position": -1, "kg": None, "reps": 9, "load": None,
+            "rir": None, "note": " ", "is_warmup": True,
+        }],
         "session_note": "", "plan": "75",
     }
     client, seen = gateway(completion(interpretation(operations=[operation], coach=True)))
@@ -95,7 +99,7 @@ async def test_interpreter_sends_numbered_focus_and_converts_operations():
     assert user["message"] == "в последнем 9"
     assert user["context"]["today"] == "2026-03-10 (вторник)"
     assert user["context"]["focus"]["sets"] == [
-        {"n": 1, "kg": 60, "reps": 12, "load": "kg"},
+        {"n": 1, "kg": 60, "reps": 12, "load": "kg", "is_warmup": True},
         {"n": 2, "kg": 70, "reps": 8, "load": "kg", "rir": 1, "note": "тяжело"},
     ]
     assert user["context"]["day"][0]["sets"][0] == {"n": 1, "kg": None, "reps": 12, "load": "bodyweight"}
@@ -103,6 +107,7 @@ async def test_interpreter_sends_numbered_focus_and_converts_operations():
     (op,) = result.operations
     assert op.action is Action.UPDATE and op.exercise is None and op.date == date(2026, 3, 9)
     assert op.sets[0].position == -1 and op.sets[0].reps == 9 and op.sets[0].note is None
+    assert op.sets[0].is_warmup is True
     assert op.session_note is None and op.plan == "75" and result.coach
 
 

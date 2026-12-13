@@ -20,8 +20,8 @@ from gym.infrastructure.db.tables import (
 from conftest import D1, D2, D3, new_owner
 
 
-def ws(kg, reps=10, note=None):
-    return WorkoutSet.create(1, reps=reps, kg=kg, note=note)
+def ws(kg, reps=10, note=None, is_warmup=False):
+    return WorkoutSet.create(1, reps=reps, kg=kg, note=note, is_warmup=is_warmup)
 
 
 async def add(uow, owner, name, day, *sets, deleted=False, plan=None):
@@ -47,8 +47,16 @@ async def test_save_writes_revisions_in_the_stored_snapshot_format(uow):
     assert revision.before is None and revision.operation is Operation.APPEND
     assert row.after_snapshot["station"] == "Жим" and row.after_snapshot["revision"] == 1
     assert stored.sets == [
-        {"position": 1, "kg": 60, "reps": 12, "load_kind": "kg", "rir": None, "note": None}
+        {
+            "position": 1, "kg": 60, "reps": 12, "load_kind": "kg",
+            "rir": None, "note": None, "is_warmup": False,
+        }
     ]
+
+    warmup_entry = await add(uow, owner, "Жим", D2, ws(40, 12, is_warmup=True), ws(60, 10))
+    async with uow(read_only=True) as unit:
+        loaded = await unit.journal.entry_by_id(owner, warmup_entry.id)
+    assert [item.is_warmup for item in loaded.sets] == [True, False]
 
 
 async def test_exercise_names_are_unique_per_owner_and_reused(uow):

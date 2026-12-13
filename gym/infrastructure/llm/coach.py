@@ -23,7 +23,8 @@ QUERY_TOOL = {
         "description": (
             "Read saved workouts for an inclusive date range (at most 367 days). exercise is an "
             "exact name or null for all. Start with offset=0 and follow next_offset while "
-            "has_more is true. Returns sets, RIR, notes and plans; deleted entries are excluded."
+            "has_more is true. Returns sets (including warmup flag), RIR, notes and plans; "
+            "deleted entries are excluded."
         ),
         "strict": True,
         "parameters": strict_schema(HistoryQueryArgs),

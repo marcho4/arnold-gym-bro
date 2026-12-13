@@ -26,13 +26,27 @@ class SetSpec:
     load: LoadKind | None = None
     rir: int | None = None
     note: str | None = None
+    is_warmup: bool | None = None
 
     def patch(self) -> SetPatch:
-        return SetPatch(kg=self.kg, reps=self.reps, load=self.load, rir=self.rir, note=self.note)
+        return SetPatch(
+            kg=self.kg,
+            reps=self.reps,
+            load=self.load,
+            rir=self.rir,
+            note=self.note,
+            is_warmup=self.is_warmup,
+        )
 
     def build(self, number: int) -> WorkoutSet:
         return WorkoutSet.create(
-            number, reps=self.reps, load=self.load, kg=self.kg, rir=self.rir, note=self.note
+            number,
+            reps=self.reps,
+            load=self.load,
+            kg=self.kg,
+            rir=self.rir,
+            note=self.note,
+            is_warmup=self.is_warmup,
         )
 
 

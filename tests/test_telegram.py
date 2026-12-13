@@ -186,8 +186,8 @@ async def tg(uow, ogg):
 
 
 async def test_a_message_gets_seen_typing_saved_and_one_card(tg):
-    tg.expect(said(op("add", "Жим лёжа", s(60, 12), s(70, 10, note="тяжело"))))
-    calls = await tg.send("жим лёжа 60 на 12, 70 на 10 последний тяжело", message_id=77)
+    tg.expect(said(op("add", "Жим лёжа", s(40, 12, is_warmup=True), s(70, 10, note="тяжело"))))
+    calls = await tg.send("жим лёжа разминка 40 на 12, 70 на 10 последний тяжело", message_id=77)
     kinds = [type(c).__name__ for c in calls]
     assert kinds[0] == "SetMessageReaction" and calls[0].reaction[0].emoji == "👀"
     assert calls[0].message_id == 77
@@ -196,15 +196,19 @@ async def test_a_message_gets_seen_typing_saved_and_one_card(tg):
     (card,) = [c for c in calls if isinstance(c, SendMessage)]
     assert card.parse_mode == "HTML"
     assert "✅ Жим лёжа: +2 подхода" in card.text
-    assert "<b>Жим лёжа</b>" in card.text and "1. 60 кг × 12" in card.text
+    assert "<b>Жим лёжа</b>" in card.text and "1. 40 кг × 12 · разминка" in card.text
     assert "2. 70 кг × 10 · тяжело" in card.text and "Сегодня" in card.text
     assert set(tg.buttons(card)) == {"↩️ Отменить", "📖 История", "📅 День", "📋 Упражнения"}
+
+    await tg.send("/today")
+    assert "<b>Жим лёжа</b>\n40×12 · 70×10" in tg.wire.sent()[-1].text
+    assert "разминка" not in tg.wire.sent()[-1].text
 
     tg.expect(said(op("add", None, s(70, 8))))
     calls = await tg.send("ещё 70 на 8")
     (second,) = [c for c in calls if isinstance(c, SendMessage)]
     (deleted,) = [c for c in calls if isinstance(c, DeleteMessage)]
-    assert deleted.message_id == 5000, "the previous card is removed from the chat"
+    assert deleted.message_id == 5001, "the previous card is removed from the chat"
     assert "3. 70 кг × 8" in second.text
 
 
@@ -383,11 +387,17 @@ async def test_command_menu_is_published_for_users_and_admins():
 
 def test_formatting_helpers():
     assert set_line(1, WorkoutSet(reps=12, kg=22.5)) == "1. 22,5 кг × 12"
+    assert set_line(1, WorkoutSet(reps=12, kg=40, is_warmup=True)) == "1. 40 кг × 12 · разминка"
+    assert set_line(
+        1, WorkoutSet(reps=12, kg=40, rir=3, note="с паузой", is_warmup=True)
+    ) == "1. 40 кг × 12 · разминка · RIR 3 · с паузой"
     assert set_line(2, WorkoutSet(reps=10, kg=20, load=LoadKind.PER_HAND, rir=2)) == (
         "2. 20 кг на руку × 10 · RIR 2"
     )
     assert set_line(3, WorkoutSet(reps=8, load=LoadKind.BODYWEIGHT)) == "3. свой вес × 8"
-    assert compact((WorkoutSet(reps=12, kg=60), WorkoutSet(reps=10, kg=70))) == "60×12 · 70×10"
+    assert compact((WorkoutSet(reps=12, kg=60, is_warmup=True), WorkoutSet(reps=10, kg=70))) == (
+        "60×12 · 70×10"
+    )
     assert compact((WorkoutSet(reps=10, kg=20, load=LoadKind.PER_SIDE),)) == "20×10 (на сторону)"
     assert compact((WorkoutSet(reps=12, load=LoadKind.BODYWEIGHT),) * 2) == "свой вес × 12 · 12"
     assert compact(()) == "только заметка"

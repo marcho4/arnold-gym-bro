@@ -69,10 +69,14 @@ class SetPatch:
     load: LoadKind | None = None
     rir: int | None = None
     note: str | None = None
+    is_warmup: bool | None = None
 
     @property
     def empty(self) -> bool:
-        return all(value is None for value in (self.kg, self.reps, self.load, self.rir, self.note))
+        return all(
+            value is None
+            for value in (self.kg, self.reps, self.load, self.rir, self.note, self.is_warmup)
+        )
 
 
 @dataclass(frozen=True)
@@ -82,6 +86,7 @@ class WorkoutSet:
     kg: int | float | None = None
     rir: int | None = None
     note: str | None = None
+    is_warmup: bool = False
 
     @classmethod
     def create(
@@ -93,6 +98,7 @@ class WorkoutSet:
         kg: Any = None,
         rir: Any = None,
         note: Any = None,
+        is_warmup: Any = False,
     ) -> "WorkoutSet":
         """A validated set; ``number`` only names the set in error messages."""
         prefix = f"Подход {number}"
@@ -126,7 +132,11 @@ class WorkoutSet:
             isinstance(rir, bool) or not isinstance(rir, int) or not 0 <= rir <= 10
         ):
             raise DomainError(f"{prefix}: запас повторов (RIR) — целое число от 0 до 10.")
-        return cls(reps=reps, load=load, kg=kg, rir=rir, note=_text(note))
+        if is_warmup is None:
+            is_warmup = False
+        if not isinstance(is_warmup, bool):
+            raise DomainError(f"{prefix}: признак разминки должен быть булевым значением.")
+        return cls(reps=reps, load=load, kg=kg, rir=rir, note=_text(note), is_warmup=is_warmup)
 
     @classmethod
     def from_record(cls, record: dict[str, Any]) -> "WorkoutSet":
@@ -137,6 +147,7 @@ class WorkoutSet:
             kg=_whole(record.get("kg")),
             rir=record.get("rir"),
             note=record.get("note"),
+            is_warmup=bool(record.get("is_warmup", False)),
         )
 
     def record(self, position: int) -> dict[str, Any]:
@@ -147,10 +158,11 @@ class WorkoutSet:
             "load_kind": self.load.value,
             "rir": self.rir,
             "note": self.note,
+            "is_warmup": self.is_warmup,
         }
 
     def working(self) -> "WorkoutSet":
-        """Weight and repetitions only: what «как в прошлый раз» copies."""
+        """Weight, repetitions and warmup flag: what «как в прошлый раз» copies."""
         return replace(self, rir=None, note=None)
 
     def patched(self, patch: SetPatch, number: int) -> "WorkoutSet":
@@ -169,6 +181,7 @@ class WorkoutSet:
             kg=kg,
             rir=self.rir if patch.rir is None else patch.rir,
             note=self.note if patch.note is None else patch.note,
+            is_warmup=self.is_warmup if patch.is_warmup is None else patch.is_warmup,
         )
 
 

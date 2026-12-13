@@ -32,6 +32,8 @@ def summarize_workouts(entries: list[Entry], today: date) -> dict[str, Any]:
     dated = [entry for entry in entries if not entry.deleted]
     active = sorted((entry for entry in dated if entry.date <= today), key=lambda e: e.date)
     all_sets = [item for entry in active for item in entry.sets]
+    working_sets = [item for item in all_sets if not item.is_warmup]
+    warmup_count = len(all_sets) - len(working_sets)
     by_exercise: dict[str, list[Entry]] = defaultdict(list)
     for entry in active:
         by_exercise[entry.exercise.name].append(entry)
@@ -40,20 +42,28 @@ def summarize_workouts(entries: list[Entry], today: date) -> dict[str, Any]:
         start = today - timedelta(days=days - 1)
         rows = [entry for entry in active if entry.date >= start]
         sets = [item for entry in rows for item in entry.sets]
+        working = [item for item in sets if not item.is_warmup]
         return {
             "from": start.isoformat(),
             "through": today.isoformat(),
             "training_days": len({entry.date for entry in rows}),
-            "sets": len(sets),
-            "repetitions": sum(item.reps for item in sets),
+            "sets": len(working),
+            "warmup_sets": len(sets) - len(working),
+            "repetitions": sum(item.reps for item in working),
         }
 
     exercises = []
     for name, rows in sorted(by_exercise.items()):
         groups: dict[LoadKind, dict[str, list[WorkoutSet]]] = defaultdict(lambda: defaultdict(list))
+        exercise_working = 0
+        exercise_warmup = 0
         for entry in rows:
             for item in entry.sets:
-                groups[item.load][entry.date.isoformat()].append(item)
+                if item.is_warmup:
+                    exercise_warmup += 1
+                else:
+                    exercise_working += 1
+                    groups[item.load][entry.date.isoformat()].append(item)
         comparisons = []
         for kind, by_day in sorted(groups.items()):
             sessions = [_session(day, items, kind) for day, items in sorted(by_day.items())]
@@ -79,7 +89,8 @@ def summarize_workouts(entries: list[Entry], today: date) -> dict[str, Any]:
         exercises.append({
             "exercise": name,
             "training_days": len({entry.date for entry in rows}),
-            "sets": sum(len(entry.sets) for entry in rows),
+            "sets": exercise_working,
+            "warmup_sets": exercise_warmup,
             "load_groups": comparisons,
         })
 
@@ -91,12 +102,17 @@ def summarize_workouts(entries: list[Entry], today: date) -> dict[str, Any]:
             "first_date": active[0].date.isoformat() if active else None,
             "last_date": active[-1].date.isoformat() if active else None,
             "coverage": "supplied active records only; complete history not verified",
+            "warmup_policy": (
+                "working sets only in sets, repetitions, top_load and load_repetition_sum; "
+                "warmup sets counted in warmup_sets"
+            ),
         },
         "totals": {
             "training_days": len({entry.date for entry in active}),
             "exercises": len(exercises),
-            "sets": len(all_sets),
-            "repetitions": sum(item.reps for item in all_sets),
+            "sets": len(working_sets),
+            "warmup_sets": warmup_count,
+            "repetitions": sum(item.reps for item in working_sets),
         },
         "last_7_days": recent(7),
         "last_28_days": recent(28),

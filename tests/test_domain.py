@@ -19,8 +19,8 @@ BENCH = Exercise(1, "Жим лёжа")
 TODAY = date(2026, 3, 10)
 
 
-def ws(kg=60, reps=10, load=LoadKind.KG, rir=None, note=None):
-    return WorkoutSet.create(1, reps=reps, load=load, kg=kg, rir=rir, note=note)
+def ws(kg=60, reps=10, load=LoadKind.KG, rir=None, note=None, is_warmup=False):
+    return WorkoutSet.create(1, reps=reps, load=load, kg=kg, rir=rir, note=note, is_warmup=is_warmup)
 
 
 def entry(*sets, day=TODAY, **extra):
@@ -41,6 +41,8 @@ def entry(*sets, day=TODAY, **extra):
         ({"reps": 10, "kg": 10, "load": "bodyweight"}, "не указываются"),
         ({"reps": 10, "kg": 10, "rir": 11}, "RIR"),
         ({"reps": 10, "kg": 10, "load": "pounds"}, "тип нагрузки"),
+        ({"reps": 10, "kg": 10, "is_warmup": "yes"}, "разминки"),
+        ({"reps": 10, "kg": 10, "is_warmup": 1}, "разминки"),
     ],
 )
 def test_invalid_sets_explain_what_is_missing(kwargs, message):
@@ -54,10 +56,18 @@ def test_valid_sets_normalize_numbers_and_notes():
     assert type(item.kg) is int and type(item.reps) is int
     assert WorkoutSet.create(1, reps=8, kg=22.5).kg == 22.5
     body = WorkoutSet.create(1, reps=12, load="bodyweight")
-    assert body.kg is None and body.record(2) == {
-        "position": 2, "kg": None, "reps": 12, "load_kind": "bodyweight", "rir": None, "note": None,
+    assert body.kg is None and body.is_warmup is False and body.record(2) == {
+        "position": 2, "kg": None, "reps": 12, "load_kind": "bodyweight", "rir": None,
+        "note": None, "is_warmup": False,
     }
     assert WorkoutSet.from_record(body.record(2)) == body
+    assert WorkoutSet.create(1, reps=12, kg=40, is_warmup=None).is_warmup is False
+    warmup = WorkoutSet.create(1, reps=15, kg=20, is_warmup=True)
+    assert warmup.is_warmup is True and warmup.record(1)["is_warmup"] is True
+    assert WorkoutSet.from_record(warmup.record(1)) == warmup
+    # Legacy records without is_warmup default to False.
+    legacy = {"position": 1, "kg": 60, "reps": 10, "load_kind": "kg", "rir": None, "note": None}
+    assert WorkoutSet.from_record(legacy) == WorkoutSet(reps=10, kg=60, is_warmup=False)
 
 
 def test_patch_keeps_unmentioned_fields_and_clears_weight_for_bodyweight():
@@ -67,6 +77,11 @@ def test_patch_keeps_unmentioned_fields_and_clears_weight_for_bodyweight():
     with pytest.raises(DomainError, match="какой вес"):
         ws(None, 10, LoadKind.BODYWEIGHT).patched(SetPatch(load=LoadKind.KG), 1)
     assert ws(None, 10, LoadKind.BODYWEIGHT).patched(SetPatch(kg=10, load=LoadKind.KG), 1).kg == 10
+    assert SetPatch().empty and not SetPatch(is_warmup=True).empty and not SetPatch(is_warmup=False).empty
+    warmed = item.patched(SetPatch(is_warmup=True), 1)
+    assert warmed == ws(70, 8, rir=1, note="тяжело", is_warmup=True)
+    assert warmed.patched(SetPatch(reps=10), 1).is_warmup is True
+    assert warmed.patched(SetPatch(is_warmup=False), 1).is_warmup is False
 
 
 def test_add_appends_sets_and_joins_notes():
@@ -112,10 +127,19 @@ def test_remove_sets_or_whole_entry_and_revive_after_delete():
 
 
 def test_copy_from_takes_working_values_and_applies_changes():
-    source = entry(ws(60, 12, rir=2, note="легко"), ws(70, 8), day=date(2026, 3, 3))
+    source = entry(
+        ws(40, 15, rir=4, note="разогрев", is_warmup=True),
+        ws(60, 12, rir=2, note="легко"),
+        ws(70, 8),
+        day=date(2026, 3, 3),
+    )
     target = Entry(exercise=BENCH, date=TODAY)
     target.copy_from(source, [(-1, SetPatch(reps=9))])
-    assert [(s.kg, s.reps, s.rir, s.note) for s in target.sets] == [(60, 12, None, None), (70, 9, None, None)]
+    assert [(s.kg, s.reps, s.rir, s.note, s.is_warmup) for s in target.sets] == [
+        (40, 15, None, None, True),
+        (60, 12, None, None, False),
+        (70, 9, None, None, False),
+    ]
     with pytest.raises(DomainError, match="уже есть подходы"):
         target.copy_from(source, [])
 
@@ -130,8 +154,9 @@ def test_snapshot_format_and_undo_only_while_unchanged():
     assert snapshot["station"] == "Жим лёжа" and snapshot["next_time"] == "75"
     revision = Revision(1, 7, Operation.APPEND, None, snapshot)
     assert revision.can_undo(item)
-    # Stored integers and floats of the same weight are the same content.
-    legacy = {**snapshot, "sets": [{**snapshot["sets"][0], "kg": 60.0}]}
+    # Stored integers and floats of the same weight, and legacy sets without is_warmup, match.
+    legacy_set = {k: v for k, v in snapshot["sets"][0].items() if k != "is_warmup"}
+    legacy = {**snapshot, "sets": [{**legacy_set, "kg": 60.0}]}
     assert Revision(1, 7, Operation.APPEND, None, legacy).can_undo(item)
     item.add([ws(70, 10)])
     assert not revision.can_undo(item)
@@ -187,8 +212,8 @@ def test_find_candidates_folds_yo_without_changing_normalize_name():
     assert find_candidates("лёжа", [bench_ye]) == [bench_ye]
 
 
-def metric_entry(day, name="Жим", load=LoadKind.KG, kg=60, reps=10, deleted=False):
-    item = WorkoutSet(reps=reps, load=load, kg=kg)
+def metric_entry(day, name="Жим", load=LoadKind.KG, kg=60, reps=10, deleted=False, is_warmup=False):
+    item = WorkoutSet(reps=reps, load=load, kg=kg, is_warmup=is_warmup)
     return Entry(Exercise(hash(name), name), date.fromisoformat(day), [item], deleted=deleted)
 
 
@@ -201,12 +226,14 @@ def test_metrics_count_days_and_inclusive_recent_windows():
         metric_entry("2026-03-10"),
         metric_entry("2026-03-10", "Тяга", reps=8),
     ], TODAY)
-    assert result["totals"] == {"training_days": 5, "exercises": 2, "sets": 6, "repetitions": 58}
+    assert result["totals"] == {
+        "training_days": 5, "exercises": 2, "sets": 6, "warmup_sets": 0, "repetitions": 58,
+    }
     assert result["last_7_days"] == {
         "from": "2026-03-04", "through": "2026-03-10", "training_days": 2,
-        "sets": 3, "repetitions": 28,
+        "sets": 3, "warmup_sets": 0, "repetitions": 28,
     }
-    assert result["last_28_days"]["sets"] == 5
+    assert result["last_28_days"]["sets"] == 5 and result["last_28_days"]["warmup_sets"] == 0
 
 
 def test_metrics_exclude_future_and_deleted_and_keep_load_kinds_apart():
@@ -229,4 +256,49 @@ def test_metrics_exclude_future_and_deleted_and_keep_load_kinds_apart():
     assert groups["kg_per_hand"]["latest_session"]["load_repetition_sum"] == 200
     assert groups["bodyweight"]["latest_session"]["load_repetition_sum"] is None
     empty = summarize_workouts([], TODAY)
-    assert empty["totals"]["sets"] == 0 and empty["exercises"] == []
+    assert empty["totals"]["sets"] == 0 and empty["totals"]["warmup_sets"] == 0
+    assert empty["exercises"] == []
+
+
+def test_metrics_exclude_warmup_sets_from_working_stats_and_count_them_separately():
+    bench = Exercise(1, "Жим лёжа")
+    stretch = Exercise(2, "Разминка плеч")
+    result = summarize_workouts([
+        Entry(bench, date(2026, 3, 1), [
+            WorkoutSet(reps=15, kg=20, is_warmup=True),
+            WorkoutSet(reps=10, kg=60),
+        ]),
+        Entry(bench, date(2026, 3, 10), [
+            WorkoutSet(reps=12, kg=40, is_warmup=True),
+            WorkoutSet(reps=8, kg=70),
+            WorkoutSet(reps=8, kg=70),
+        ]),
+        # Warmup-only exercise must not crash or create empty load_groups.
+        Entry(stretch, date(2026, 3, 10), [
+            WorkoutSet(reps=20, kg=5, is_warmup=True),
+        ]),
+    ], TODAY)
+    assert "warmup_sets" in result["scope"]["warmup_policy"]
+    assert result["totals"] == {
+        "training_days": 2, "exercises": 2, "sets": 3, "warmup_sets": 3, "repetitions": 26,
+    }
+    assert result["last_7_days"] == {
+        "from": "2026-03-04", "through": "2026-03-10", "training_days": 1,
+        "sets": 2, "warmup_sets": 2, "repetitions": 16,
+    }
+    by_name = {ex["exercise"]: ex for ex in result["exercises"]}
+    assert by_name["Жим лёжа"]["sets"] == 3 and by_name["Жим лёжа"]["warmup_sets"] == 2
+    (kg_group,) = by_name["Жим лёжа"]["load_groups"]
+    assert kg_group["first_session"]["sets"] == 1
+    assert kg_group["first_session"]["repetitions"] == 10
+    assert kg_group["first_session"]["top_load_kg"] == 60
+    assert kg_group["first_session"]["load_repetition_sum"] == 600
+    assert kg_group["latest_session"]["sets"] == 2
+    assert kg_group["latest_session"]["repetitions"] == 16
+    assert kg_group["latest_session"]["top_load_kg"] == 70
+    assert kg_group["latest_session"]["load_repetition_sum"] == 1120
+    assert kg_group["top_load_change_kg"] == 10
+    assert by_name["Разминка плеч"] == {
+        "exercise": "Разминка плеч", "training_days": 1, "sets": 0, "warmup_sets": 1,
+        "load_groups": [],
+    }

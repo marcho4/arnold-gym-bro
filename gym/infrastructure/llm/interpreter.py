@@ -25,6 +25,8 @@ MAX_OPTIONS = 4
 
 def _set(item: WorkoutSet, number: int) -> dict[str, Any]:
     data: dict[str, Any] = {"n": number, "kg": item.kg, "reps": item.reps, "load": item.load.value}
+    if item.is_warmup:
+        data["is_warmup"] = True
     if item.rir is not None:
         data["rir"] = item.rir
     if item.note:
@@ -100,6 +102,7 @@ def convert(parsed: InterpretationModel) -> Interpretation:
                     load=LoadKind(item.load) if item.load else None,
                     rir=item.rir,
                     note=_clean(item.note),
+                    is_warmup=item.is_warmup,
                 )
                 for item in op.sets
             ),
@@ -131,7 +134,7 @@ class LlmInterpreter:
                 temperature=0,
                 response_format={
                     "type": "json_schema",
-                    "json_schema": {"name": "gym_message_v3", "strict": True, "schema": SCHEMA},
+                    "json_schema": {"name": "gym_message_v4", "strict": True, "schema": SCHEMA},
                 },
             )
             if choice.get("finish_reason") not in (None, "stop"):

@@ -17,6 +17,9 @@ class SetModel(_Model):
     load: LoadName | None
     rir: int | None = Field(description="reps in reserve, 0..10")
     note: str | None
+    is_warmup: bool | None = Field(
+        description="true if warmup set, false if working set; null if unchanged in update/repeat"
+    )
 
 
 class OperationModel(_Model):

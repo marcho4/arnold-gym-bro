@@ -526,3 +526,42 @@ async def test_stale_cancel_button_does_not_cancel_a_newer_pending_question(bot)
     assert cancelled.notices == ("Ввод отменён.",)
     again = card_of(await bot.press(CancelPending(second.pending_id)))
     assert again.warning == STALE_QUESTION
+
+
+async def test_warmup_sets_survive_update_repeat_and_pending_disambiguation(bot):
+    card = card_of(await bot.say("разминка и рабочий", said(
+        op("add", "Жим", s(40, 12, is_warmup=True), s(60, 10)),
+    )))
+    assert [(x.kg, x.is_warmup) for x in card.entry.sets] == [(40, True), (60, False)]
+    assert card.notices == ("Жим: +2 подхода",)
+
+    # Toggle is_warmup via update (False -> True, then True -> False).
+    card = card_of(await bot.say("второй тоже разминочный", said(
+        op("update", None, s(position=2, is_warmup=True)),
+    )))
+    assert [x.is_warmup for x in card.entry.sets] == [True, True]
+    card = card_of(await bot.say("второй рабочий", said(
+        op("update", None, s(position=2, is_warmup=False)),
+    )))
+    assert [x.is_warmup for x in card.entry.sets] == [True, False]
+
+    # Repeat preserves is_warmup and allows patching it.
+    exercise = (await bot.exercises())["Жим"]
+    repeated = card_of(await bot.press(RepeatLast(exercise.id), day=D2))
+    assert [(x.kg, x.is_warmup) for x in repeated.entry.sets] == [(40, True), (60, False)]
+
+    patched_repeat = card_of(await bot.say("как в прошлый раз но первый рабочий", said(
+        op("repeat", "Жим", s(position=1, is_warmup=False)),
+    ), day=D3))
+    assert [(x.kg, x.is_warmup) for x in patched_repeat.entry.sets] == [(40, False), (60, False)]
+
+    # Pending exercise choice round-trips is_warmup through Operation.to_dict / from_dict.
+    asked = (await bot.say("разминка 30 на 15", said(
+        op("add", None, s(30, 15, is_warmup=True)),
+    ), day=D3.replace(day=13))).views[0]
+    assert isinstance(asked, QuestionView)
+    picked = card_of(await bot.press(
+        ChooseOption(asked.pending_id, asked.options.index("Жим")),
+        day=D3.replace(day=13),
+    ))
+    assert [(x.kg, x.reps, x.is_warmup) for x in picked.entry.sets] == [(30, 15, True)]
