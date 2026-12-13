@@ -25,6 +25,7 @@ from gym.application.ports import (
     ProgramContext,
 )
 from gym.application.program import ProgramService
+from gym.application.routing import Certainty, Classification, MessageIntent, RouteContext
 from gym.config import database_url
 from gym.domain.workout import LoadKind
 from gym.infrastructure.db.tables import EventRow
@@ -50,6 +51,23 @@ def op(action: str, exercise: str | None = None, *sets: SetSpec, day: date | Non
 
 def said(*operations: Operation, coach=False, question=None, options=()) -> Interpretation:
     return Interpretation(tuple(operations), coach, question, tuple(options))
+
+
+class FakeClassifier:
+    """Classifications queued in order; falls back to low-certainty UNCLEAR by default."""
+
+    def __init__(self):
+        self.results: list[Classification | Exception] = []
+        self.calls: list[tuple[str, RouteContext]] = []
+
+    async def classify(self, text: str, context: RouteContext) -> Classification:
+        self.calls.append((text, context))
+        if not self.results:
+            return Classification(MessageIntent.UNCLEAR, Certainty.LOW, 0.0)
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
 
 
 class FakeInterpreter:
@@ -118,10 +136,15 @@ class Harness:
 
     def __init__(self, uow: SqlUnitOfWorkFactory):
         self.uow = uow
+        self.classifier = FakeClassifier()
         self.interpreter = FakeInterpreter()
         self.coach = FakeCoach()
         self.chat = ChatService(
-            uow, self.interpreter, JournalService(), CoachService(uow, self.coach)
+            uow,
+            self.interpreter,
+            JournalService(),
+            CoachService(uow, self.coach),
+            self.classifier,
         )
         self.writer = FakeWriter()
         self.programs = ProgramService(uow, self.writer)

@@ -1,5 +1,6 @@
 import logging
 import secrets
+import time
 from dataclasses import replace
 from datetime import date
 from typing import Any
@@ -8,8 +9,18 @@ from ..domain.errors import DomainError
 from ..domain.workout import Entry, Operation as Op
 from .coach import CoachService
 from .commands import Action, EntryBrief, Interpretation, InterpretContext, Operation, PendingBrief
+from .dispatch import IntentDispatcher, MessageTask, build_default_dispatcher
 from .journal import Change, JournalService, NeedExercise, NeedFocus, ShownDay
-from .ports import CoachError, Interpreter, InterpreterError, UnitOfWork, UnitOfWorkFactory
+from .ports import (
+    CoachError,
+    Interpreter,
+    InterpreterError,
+    MessageClassifier,
+    RouterError,
+    UnitOfWork,
+    UnitOfWorkFactory,
+)
+from .routing import Certainty, Classification, MessageIntent, RouteContext
 from .state import ChatState, Focus, Pending
 from .views import (
     CancelPending,
@@ -94,8 +105,12 @@ class ChatService:
         interpreter: Interpreter,
         journal: JournalService,
         coach: CoachService,
+        classifier: MessageClassifier,
+        dispatcher: IntentDispatcher | None = None,
     ):
         self.uow, self.interpreter, self.journal, self.coach = uow, interpreter, journal, coach
+        self.classifier = classifier
+        self.dispatcher = dispatcher or build_default_dispatcher(self)
 
     # Entry points used by the transport.
 
@@ -151,16 +166,74 @@ class ChatService:
         async with self.uow(read_only=True) as uow:
             state = (await uow.chat.get(user_id)).for_day(today)
             cancel = state.pending is not None and _normal(text) in CANCEL_WORDS
-            if not cancel:
-                context = await self._context(uow, user_id, state, today)
+            route_ctx = RouteContext(
+                has_pending_question=state.pending is not None,
+                pending_question=state.pending.question if state.pending else None,
+                coach_spoke_last=state.coach_spoke_last,
+            )
         if cancel:
-            return await self.handle_action(update_id, user_id, CancelPending(), today)
+            return await self.handle_action(
+                update_id, user_id, CancelPending(), today, source=source
+            )
+        t_jev = time.perf_counter()
         try:
-            understood = await self.interpreter.interpret(text, context)
+            classification = await self.classifier.classify(text, route_ctx)
+            jev_ms = round((time.perf_counter() - t_jev) * 1000)
+            log.info(
+                "classified update_id=%d source=%s intent=%s actionable=%s certainty=%s conf=%.2f jev_ms=%d",
+                update_id, source, classification.intent.value,
+                classification.actionable.value, classification.certainty.value,
+                classification.confidence, jev_ms,
+            )
+        except RouterError as error:
+            jev_ms = round((time.perf_counter() - t_jev) * 1000)
+            log.info(
+                "classify_failed update_id=%d source=%s error=%s jev_ms=%d",
+                update_id, source, type(error).__name__, jev_ms,
+            )
+            classification = Classification(MessageIntent.UNCLEAR, Certainty.LOW, 0.0)
+        task = MessageTask(
+            update_id=update_id,
+            user_id=user_id,
+            text=text,
+            today=today,
+            source=source,
+            transcript=transcript,
+        )
+        return await self.dispatcher.dispatch(task, classification)
+
+    # TaskExecutor implementation used by IntentDispatcher strategies.
+
+    async def run_action(self, task: MessageTask, action: UserAction) -> Outcome:
+        return await self.handle_action(
+            task.update_id, task.user_id, action, task.today, source=task.source
+        )
+
+    async def run_coach(self, task: MessageTask, intent: MessageIntent) -> Outcome:
+        return await self._execute(
+            task.update_id, task.user_id, task.today, task.text,
+            Interpretation(coach=True), task.source, task.transcript,
+        )
+
+    async def run_journal(self, task: MessageTask, intent: MessageIntent) -> Outcome:
+        return await self._interpret_and_execute(task)
+
+    async def run_fallback(self, task: MessageTask) -> Outcome:
+        return await self._interpret_and_execute(task)
+
+    async def _interpret_and_execute(self, task: MessageTask) -> Outcome:
+        async with self.uow(read_only=True) as uow:
+            state = (await uow.chat.get(task.user_id)).for_day(task.today)
+            context = await self._context(uow, task.user_id, state, task.today)
+        try:
+            understood = await self.interpreter.interpret(task.text, context)
         except InterpreterError as error:
-            log.info("interpret_failed update_id=%d error=%s", update_id, type(error).__name__)
-            return await self.fail(update_id, user_id, today, FAILED, source)
-        return await self._execute(update_id, user_id, today, text, understood, source, transcript)
+            log.info("interpret_failed update_id=%d error=%s", task.update_id, type(error).__name__)
+            return await self.fail(task.update_id, task.user_id, task.today, FAILED, task.source)
+        return await self._execute(
+            task.update_id, task.user_id, task.today, task.text,
+            understood, task.source, task.transcript,
+        )
 
     async def handle_action(
         self, update_id: int, user_id: int, action: UserAction, today: date, *, source="button"

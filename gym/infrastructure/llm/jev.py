@@ -9,9 +9,7 @@ from ...application.routing import (
     Certainty,
     Classification,
     MessageIntent,
-    Route,
     RouteContext,
-    RouteDecision,
 )
 from .client import GatewayError, post
 
@@ -22,7 +20,7 @@ MAX_MESSAGE = 2000
 MAX_PENDING = 300
 
 
-# Questions (request) and answers (response) of the System One API.
+# Questions (request) and answers (response) of the Decisions API.
 
 class Choice(BaseModel):
     type: Literal["choice"] = "choice"
@@ -109,32 +107,6 @@ class SystemOne:
         if missing:
             raise GatewayError("jev skipped a question")
         return answers
-
-
-ROUTE_QUESTION = Choice(
-    instructions=(
-        "Сообщение пользователя Telegram-бота: дневник силовых тренировок и фитнес-тренер. "
-        "Куда его направить? Если сомневаешься между journal и mixed — выбирай mixed."
-    ),
-    criteria={
-        Route.JOURNAL: (
-            "Записать, исправить, удалить или показать тренировку: подходы, веса, повторы, "
-            "упражнения, заметки, план, «покажи вчера», «что я делал в понедельник». "
-            "Также ответ на открытый вопрос бота про упражнение или подходы."
-        ),
-        Route.COACH: (
-            "Только вопрос или разговор с тренером: совет, программа, техника, питание, "
-            "самочувствие, анализ прогресса. Ничего не нужно записывать в дневник."
-        ),
-        Route.MIXED: "И запись тренировки, и вопрос тренеру в одном сообщении.",
-        Route.UNDO: "Отменить последнее сохранённое изменение: «отмени», «верни как было».",
-        Route.CANCEL: (
-            "Отказ отвечать на открытый вопрос бота: «не надо», «забудь», «отмена». "
-            "Только если вопрос бота действительно открыт."
-        ),
-        Route.UNCLEAR: "Бессмыслица, не про тренировки, или непонятно, что нужно.",
-    },
-)
 
 
 CLASSIFY_QUESTION = Choice(
@@ -226,8 +198,8 @@ CLASSIFY_QUESTION = Choice(
 )
 
 
-class JevRouter:
-    """Implements the Router port with a single Jev choice question."""
+class JevClassifier:
+    """Implements the MessageClassifier port with a single Jev choice question."""
 
     def __init__(self, jev: SystemOne, min_confidence: float = MIN_CONFIDENCE):
         self.jev, self.min_confidence = jev, min_confidence
@@ -244,30 +216,6 @@ class JevRouter:
             ensure_ascii=False,
         )
 
-    async def route(self, text: str, context: RouteContext) -> RouteDecision:
-        state = self._state(text, context)
-        try:
-            answer = (await self.jev.ask(state, {"route": ROUTE_QUESTION}))["route"]
-            if not isinstance(answer, ChoiceAnswer):
-                raise ValueError("expected a choice")
-            route = Route(answer.choice)
-        except (GatewayError, ValueError) as exc:
-            raise RouterError("could not route the message") from exc
-        probabilities = {
-            Route(key): value for key, value in answer.probabilities.items()
-            if key in Route._value2member_map_
-        }
-        certain = answer.confidence >= self.min_confidence
-        # Cancelling without an open question means nothing; let the interpreter look.
-        if route is Route.CANCEL and not context.has_pending_question:
-            certain = False
-        return RouteDecision(
-            route=route,
-            certainty=Certainty.HIGH if certain else Certainty.LOW,
-            confidence=answer.confidence,
-            probabilities=probabilities,
-        )
-
     async def classify(self, text: str, context: RouteContext) -> Classification:
         state = self._state(text, context)
         try:
@@ -282,6 +230,7 @@ class JevRouter:
             if key in MessageIntent._value2member_map_
         }
         certain = answer.confidence >= self.min_confidence
+        # Cancelling without an open question means nothing; let the interpreter look.
         if intent is MessageIntent.CANCEL and not context.has_pending_question:
             certain = False
         return Classification(

@@ -8,7 +8,7 @@ import pytest
 
 from gym.application.routing import MessageIntent, RouteContext
 from gym.config import Settings
-from gym.infrastructure.llm.jev import JevRouter, SystemOne
+from gym.infrastructure.llm.jev import JevClassifier, SystemOne
 
 ROOT = Path(__file__).resolve().parent.parent
 GOLDEN_PATH = Path(__file__).resolve().parent / "evals" / "jev_golden.json"
@@ -67,7 +67,7 @@ async def test_jev_classifier_matches_golden_set():
     sem = asyncio.Semaphore(CONCURRENCY)
 
     async with httpx.AsyncClient() as http:
-        router = JevRouter(
+        classifier = JevClassifier(
             SystemOne(http, settings.llm_base_url, settings.llm_api_key, settings.jev_model)
         )
 
@@ -75,7 +75,7 @@ async def test_jev_classifier_matches_golden_set():
             ctx = RouteContext(**item.get("context", {}))
             async with sem:
                 try:
-                    res = await router.classify(item["text"], ctx)
+                    res = await classifier.classify(item["text"], ctx)
                     return item, res.intent.value, res.confidence, None
                 except Exception as exc:
                     return item, None, None, f"{type(exc).__name__}: {exc}"

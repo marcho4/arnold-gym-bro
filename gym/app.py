@@ -14,6 +14,7 @@ from .infrastructure.db.uow import SqlUnitOfWorkFactory
 from .infrastructure.llm.client import ChatCompletions
 from .infrastructure.llm.coach import LlmCoach
 from .infrastructure.llm.interpreter import LlmInterpreter
+from .infrastructure.llm.jev import JevClassifier, SystemOne
 from .infrastructure.llm.program import PROGRAM_TIMEOUT, LlmProgramWriter
 from .infrastructure.speech import HttpSpeechToText
 from .presentation.telegram import build_dispatcher
@@ -34,11 +35,15 @@ async def run(settings: Settings, bot_class: type[Bot] = Bot) -> None:
             completions = ChatCompletions(
                 http, settings.llm_base_url, settings.llm_api_key, settings.llm_model
             )
+            classifier = JevClassifier(
+                SystemOne(http, settings.llm_base_url, settings.llm_api_key, settings.jev_model)
+            )
             chat = ChatService(
                 uow,
                 LlmInterpreter(completions),
                 JournalService(),
                 CoachService(uow, LlmCoach(completions)),
+                classifier,
             )
             programs = ProgramService(uow, LlmProgramWriter(
                 ChatCompletions(

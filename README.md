@@ -57,7 +57,7 @@ docker compose logs bot
 |---|---|
 | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | Базовый URL шлюза, Bearer-ключ и модель для `/chat/completions`. Модели нужна поддержка строгого `response_format.json_schema`, а для анализа — function calling (`tools`, `tool_choice`). |
 | `PROGRAM_MODEL` | Модель для `/program`, по умолчанию `anthropic/claude-opus-5.5` с `reasoning.effort = xhigh`. Использует `LLM_BASE_URL` и `LLM_API_KEY`. |
-| `JEV_MODEL` | Модель-роутер TypeSafe Jev, которая отвечает типизированными решениями через `/systemone`. Использует `LLM_BASE_URL` и `LLM_API_KEY`. По умолчанию — `typesafe/jev-1.14`. Пока в обработку сообщений не подключена. |
+| `JEV_MODEL` | Модель-классификатор TypeSafe Jev, которая определяет интент сообщения через `/api/alpha/decisions` и маршрутизирует его в нужный хэндлер (`coach`, `undo`, `cancel`, `journal`, `fallback`). Использует `LLM_BASE_URL` и `LLM_API_KEY`. По умолчанию — `typesafe/jev-1.14`. |
 | `STT_BASE_URL`, `STT_API_KEY`, `STT_MODEL` | В режиме `api` задают базовый URL, Bearer-ключ и модель для `/audio/transcriptions`. Пустые URL и ключ независимо наследуются из настроек LLM. Шлюз должен поддерживать multipart WAV. Модель по умолчанию — `openai/whisper-large-v3`. |
 | `ADMIN_IDS` | Telegram ID администраторов через запятую. Пусто — бот отказывает всем, но сообщает каждому его ID. |
 | `APP_TIMEZONE` | Часовой пояс IANA для тренировочной даты. По умолчанию `Europe/Moscow`. |

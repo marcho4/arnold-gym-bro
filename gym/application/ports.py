@@ -6,7 +6,7 @@ from typing import Any, Protocol
 
 from ..domain.workout import Entry, Exercise, Operation, Revision
 from .commands import InterpretContext, Interpretation
-from .routing import RouteContext, RouteDecision
+from .routing import Classification, RouteContext
 from .state import ChatState
 
 MAX_VOICE_BYTES = 8 * 1024 * 1024
@@ -243,8 +243,8 @@ class Interpreter(Protocol):
     async def interpret(self, text: str, context: InterpretContext) -> Interpretation: ...
 
 
-class Router(Protocol):
-    async def route(self, text: str, context: RouteContext) -> RouteDecision: ...
+class MessageClassifier(Protocol):
+    async def classify(self, text: str, context: RouteContext) -> Classification: ...
 
 
 class Coach(Protocol):
