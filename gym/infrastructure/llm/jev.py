@@ -1,4 +1,6 @@
 import json
+import logging
+import time
 from typing import Annotated, Any, Literal, Union
 
 import httpx
@@ -13,7 +15,9 @@ from ...application.routing import (
 )
 from .client import GatewayError, post
 
-JEV_TIMEOUT = httpx.Timeout(connect=5, read=10, write=10, pool=5)
+log = logging.getLogger(__name__)
+
+JEV_TIMEOUT = httpx.Timeout(connect=5, read=8, write=10, pool=5)
 DEFAULT_MODEL = "typesafe/jev-1.14"
 MIN_CONFIDENCE = 0.8
 MAX_MESSAGE = 2000
@@ -88,6 +92,7 @@ class SystemOne:
         self.api_key, self.model = api_key, model
 
     async def ask(self, state: str, questions: dict[str, Question]) -> dict[str, Any]:
+        started = time.perf_counter()
         response = await post(
             self.client,
             self.url,
@@ -100,12 +105,28 @@ class SystemOne:
             },
         )
         try:
-            answers = _ANSWERS.validate_python(response.json()["answers"])
+            body = response.json()
+            answers = _ANSWERS.validate_python(body["answers"])
         except (ValueError, KeyError, TypeError, ValidationError) as exc:
             raise GatewayError("jev returned unusable answers") from exc
         missing = set(questions) - set(answers)
         if missing:
             raise GatewayError("jev skipped a question")
+        ms = round((time.perf_counter() - started) * 1000)
+        usage = body.get("usage") if isinstance(body, dict) else None
+        input_tokens = usage.get("input_tokens") if isinstance(usage, dict) else None
+        if input_tokens is None and isinstance(usage, dict):
+            input_tokens = usage.get("prompt_tokens")
+        output_tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
+        if output_tokens is None and isinstance(usage, dict):
+            output_tokens = usage.get("completion_tokens")
+        log.info(
+            "jev_call model=%s ms=%d input_tokens=%s output_tokens=%s",
+            self.model,
+            ms,
+            input_tokens,
+            output_tokens,
+        )
         return answers
 
 

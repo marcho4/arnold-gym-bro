@@ -6,11 +6,13 @@ from typing import Any, Protocol
 
 from ..domain.workout import Entry, Exercise, Operation, Rename, Revision
 from .commands import InterpretContext, Interpretation
-from .routing import Classification, RouteContext
+from .routing import Classification, MessageIntent, RouteContext
 from .state import ChatState
 
 MAX_VOICE_BYTES = 8 * 1024 * 1024
 MAX_VOICE_SECONDS = 90
+
+StreamCallback = Callable[[str], Awaitable[None]]
 
 
 class ServiceError(Exception):
@@ -295,7 +297,13 @@ class UnitOfWorkFactory(Protocol):
 
 
 class Interpreter(Protocol):
-    async def interpret(self, text: str, context: InterpretContext) -> Interpretation: ...
+    async def interpret(
+        self,
+        text: str,
+        context: InterpretContext,
+        *,
+        intent: MessageIntent | None = None,
+    ) -> Interpretation: ...
 
 
 class MessageClassifier(Protocol):
@@ -304,7 +312,13 @@ class MessageClassifier(Protocol):
 
 class Coach(Protocol):
     async def reply(
-        self, text: str, context: CoachContext, search: HistorySearch
+        self,
+        text: str,
+        context: CoachContext,
+        search: HistorySearch,
+        *,
+        intent: MessageIntent | None = None,
+        on_chunk: StreamCallback | None = None,
     ) -> CoachReply: ...
 
 

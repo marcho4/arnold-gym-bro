@@ -1,4 +1,5 @@
 import json
+import logging
 
 import httpx
 import pytest
@@ -94,3 +95,16 @@ async def test_an_open_profile_card_is_mentioned_only_when_open():
     await classifier.classify("82 на 10", RouteContext())
     first, second = (json.loads(json.loads(r.content)["state"]) for r in seen)
     assert first["profile_open"] is True and "profile_open" not in second
+
+
+async def test_system_one_logs_usage_without_leaking_user_text(caplog):
+    classifier, _ = jev(choice("journal_add", 0.96))
+    with caplog.at_level(logging.INFO, logger="gym.infrastructure.llm.jev"):
+        result = await classifier.classify("секретный жим 100 на 5", RouteContext())
+
+    assert result.intent is MessageIntent.JOURNAL_ADD
+    logs = [rec.getMessage() for rec in caplog.records if rec.name == "gym.infrastructure.llm.jev"]
+    assert len(logs) == 1
+    assert "jev_call model=jev-test" in logs[0]
+    assert "input_tokens=120 output_tokens=0" in logs[0]
+    assert "секретный" not in logs[0] and "key" not in logs[0]

@@ -47,12 +47,25 @@ def split(text: str, limit: int = CHUNK) -> list[str]:
     return [*parts, text] if text else parts or [""]
 
 
+async def delete_message(bot: Bot, chat_id: int, message_id: int) -> None:
+    """Remove a superseded live message; harmless if already gone or too old."""
+    with suppress(TelegramAPIError):
+        await bot.delete_message(chat_id=chat_id, message_id=message_id)
+
+
 class Messenger:
     def __init__(self, chat: ChatService):
         self.chat = chat
 
     async def show(
-        self, bot: Bot, chat_id: int, user_id: int, outcome: Outcome, *, edit: int | None = None
+        self,
+        bot: Bot,
+        chat_id: int,
+        user_id: int,
+        outcome: Outcome,
+        *,
+        edit: int | None = None,
+        defer_deletes: list[int] | None = None,
     ) -> None:
         for view in outcome.views:
             rendered = render(view)
@@ -64,8 +77,10 @@ class Messenger:
             if view.live:
                 previous = await self.chat.swap_live_message(user_id, sent.message_id)
                 if previous is not None:
-                    with suppress(TelegramAPIError):
-                        await bot.delete_message(chat_id=chat_id, message_id=previous)
+                    if defer_deletes is not None:
+                        defer_deletes.append(previous)
+                    else:
+                        await delete_message(bot, chat_id, previous)
 
     async def _send(self, bot: Bot, chat_id: int, rendered: Rendered) -> Message:
         parts = split(rendered.text) if not rendered.html else [rendered.text]

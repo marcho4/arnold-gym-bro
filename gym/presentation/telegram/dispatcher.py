@@ -30,6 +30,7 @@ def build_dispatcher(
     speech: SpeechToText,
     zone: ZoneInfo,
     clock: Clock = utc_now,
+    stream_coach: bool = True,
 ) -> Dispatcher:
     """Private chats only, whitelist first, admin commands before the journal catch-all."""
     dp = Dispatcher(disable_fsm=True)
@@ -45,7 +46,9 @@ def build_dispatcher(
     program = ProgramHandlers(programs, access, messenger, zone, clock)
     program.register(root)  # before the journal's catch-all command and button handlers
     ShareHandlers(shares, zone, clock).register(root)
-    ChatHandlers(chat, VoiceReader(speech), messenger, zone, clock).register(root)
+    ChatHandlers(
+        chat, VoiceReader(speech), messenger, zone, clock, stream_coach=stream_coach
+    ).register(root)
     dp["program_handlers"] = program
     dp.include_router(root)
     return dp

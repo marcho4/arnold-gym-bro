@@ -171,7 +171,7 @@ async def test_undo_follows_one_order_with_the_journal(bot):
     await bot.say("тяга", said(op("add", "Тяга", s(50, 10))))
     (card,) = (await bot.press(Undo())).views
     assert "«Тяга»" in card.notices[0]
-    (card,) = (await bot.say("отмени", said(op("undo")))).views
+    (card,) = (await bot.say("отмени")).views
     assert "Отменено: вес — снова 80 кг" in card.notices
     (card,) = (await bot.press(Undo())).views
     assert "«Жим»" in card.notices[0]
@@ -285,7 +285,7 @@ async def test_facts_picked_up_by_the_coach_are_visible_and_undoable(bot):
     (answer,) = (await bot.say("вешу 82, я сова, составь план")).views
     assert "✅ В профиль: Вес: 82 кг; Заметка: «сова»" in answer.text
     assert (await memory(bot)).turns[-1]["content"] == "План"
-    view = shown(await bot.say("отмени", said(op("undo"))))
+    view = shown(await bot.say("отмени"))
     assert known(view) == {} and view.notes == ()
 
     bot.coach.replies.append(CoachReply("Хм", {"weight_kg": 8200}))

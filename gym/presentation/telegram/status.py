@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 
@@ -8,6 +9,17 @@ from aiogram.utils.chat_action import ChatActionSender
 
 SEEN = "👀"
 SAVED = "👌"
+
+
+class WorkStatus:
+    """Tracks the background 'seen' reaction so later reactions never race ahead of it."""
+
+    def __init__(self, seen: asyncio.Task[None]):
+        self._seen = seen
+
+    async def wait_seen(self) -> None:
+        with suppress(Exception):
+            await self._seen
 
 
 async def react(bot: Bot, message: Message, emoji: str | None) -> None:
@@ -21,10 +33,22 @@ async def react(bot: Bot, message: Message, emoji: str | None) -> None:
 
 
 @asynccontextmanager
-async def working(bot: Bot, message: Message) -> AsyncGenerator[None, None]:
-    await react(bot, message, SEEN)
-    async with ChatActionSender.typing(bot=bot, chat_id=message.chat.id):
-        yield
+async def working(bot: Bot, message: Message) -> AsyncGenerator[WorkStatus, None]:
+    seen = asyncio.create_task(react(bot, message, SEEN))
+    state = WorkStatus(seen)
+    try:
+        async with ChatActionSender.typing(bot=bot, chat_id=message.chat.id):
+            await asyncio.sleep(0)
+            yield state
+    except asyncio.CancelledError:
+        if not seen.done():
+            seen.cancel()
+        with suppress(BaseException):
+            await seen
+        raise
+    finally:
+        if not seen.cancelled():
+            await state.wait_seen()
 
 
 async def finish(bot: Bot, message: Message, saved: bool) -> None:

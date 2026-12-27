@@ -1,18 +1,33 @@
+import asyncio
+from contextlib import nullcontext, suppress
+from dataclasses import replace
+from datetime import date
 import logging
 import secrets
 import time
-from dataclasses import replace
-from datetime import date
 from typing import Any
 
 from ..domain.errors import DomainError
 from ..domain.health import mentions_health
 from ..domain.naming import similar
 from ..domain.profile import FIELDS, NOTES, ProfilePatch, ProfileRevision, facts
-from ..domain.workout import Entry, Operation as Op, Rename, Revision
-from .coach import CoachService
+from ..domain.workout import Entry, Exercise, LoadKind, Operation as Op, Rename, Revision
+from .coach import CoachService, _accepts_kwarg
 from .commands import Action, EntryBrief, Interpretation, InterpretContext, Operation, PendingBrief
-from .dispatch import IntentDispatcher, MessageTask, build_default_dispatcher
+from .dispatch import (
+    EarlyViewCallback,
+    IntentDispatcher,
+    MessageTask,
+    build_default_dispatcher,
+)
+from .fastpath import (
+    DirectAction,
+    FastInterpretation,
+    PreJevMatch,
+    match_post_jev,
+    match_pre_jev,
+    might_match_numeric_sets,
+)
 from .journal import Change, JournalService, NeedExercise, NeedFocus, Renamed, ShownDay
 from .ports import (
     CoachError,
@@ -20,12 +35,14 @@ from .ports import (
     InterpreterError,
     MessageClassifier,
     RouterError,
+    StreamCallback,
     UnitOfWork,
     UnitOfWorkFactory,
 )
 from .profile import ProfileChanged
 from .routing import Certainty, Classification, MessageIntent, RouteContext
 from .state import ChatState, Focus, Pending
+from .telemetry import RequestTrace
 from .views import (
     HEALTH_BLOCKED,
     CancelPending,
@@ -69,6 +86,12 @@ MAX_PENDING_MESSAGES = 5
 MAX_EXERCISE_NAMES = 300
 COACH_REPLY_CONTEXT = 800
 CANCEL_WORDS = frozenset({"отмена", "отменить", "стоп", "нет", "не надо", "забудь"})
+
+_POST_JEV_INTENTS = frozenset({
+    MessageIntent.JOURNAL_SHOW_DAY,
+    MessageIntent.JOURNAL_SHOW_EXERCISE,
+    MessageIntent.JOURNAL_REPEAT,
+})
 
 NOT_UNDERSTOOD = (
     "Не понял, что записать. Например: «жим лёжа 60 на 12, 70 на 10». "
@@ -117,37 +140,48 @@ class ChatService:
         coach: CoachService,
         classifier: MessageClassifier,
         dispatcher: IntentDispatcher | None = None,
+        *,
+        fast_path: bool = True,
+        speculative_journal: bool = False,
     ):
         self.uow, self.interpreter, self.journal, self.coach = uow, interpreter, journal, coach
         self.classifier = classifier
         self.dispatcher = dispatcher or build_default_dispatcher(self)
+        self.fast_path = fast_path
+        self.speculative_journal = speculative_journal
+        self._interp_accepts_intent = _accepts_kwarg(interpreter.interpret, "intent")
 
     # Entry points used by the transport.
 
     async def help(self) -> Outcome:
         return Outcome((HelpView(),))
 
+    async def _replay_in(
+        self, uow: UnitOfWork, update_id: int, user_id: int, today: date
+    ) -> tuple[Outcome, dict[str, Any]] | None:
+        saved = await uow.updates.get(update_id, user_id)
+        if saved is None:
+            return None
+        views: list[View] = []
+        if saved.get("failure"):
+            views.append(MessageView(saved["failure"], live=True))
+        elif saved.get("day"):
+            day = date.fromisoformat(saved["day"])
+            views.append(await self._card(uow, user_id, today, None, day=day))
+        elif saved.get("profile"):
+            views.append(await self._profile(uow, user_id, today))
+        elif saved.get("journal", True):
+            state = (await uow.chat.get(user_id)).for_day(today)
+            views.append(await self._card(uow, user_id, today, state.focus))
+        if saved.get("coach"):
+            views.append(MessageView(saved["coach"]))
+        return Outcome(tuple(views)), saved
+
     async def _replay(
         self, update_id: int, user_id: int, today: date
     ) -> tuple[Outcome, dict[str, Any]] | None:
         async with self.uow(read_only=True) as uow:
-            saved = await uow.updates.get(update_id, user_id)
-            if saved is None:
-                return None
-            views: list[View] = []
-            if saved.get("failure"):
-                views.append(MessageView(saved["failure"], live=True))
-            elif saved.get("day"):
-                day = date.fromisoformat(saved["day"])
-                views.append(await self._card(uow, user_id, today, None, day=day))
-            elif saved.get("profile"):
-                views.append(await self._profile(uow, user_id, today))
-            elif saved.get("journal", True):
-                state = (await uow.chat.get(user_id)).for_day(today)
-                views.append(await self._card(uow, user_id, today, state.focus))
-            if saved.get("coach"):
-                views.append(MessageView(saved["coach"]))
-        return Outcome(tuple(views)), saved
+            return await self._replay_in(uow, update_id, user_id, today)
 
     async def replay(self, update_id: int, user_id: int, today: date) -> Outcome | None:
         """The answer to an update that was already handled, rebuilt from current data."""
@@ -164,56 +198,234 @@ class ChatService:
         source: str = "text",
         transcript: str | None = None,
         about_me: bool = False,
+        skip_replay: bool = False,
+        on_early_view: EarlyViewCallback | None = None,
+        on_coach_chunk: StreamCallback | None = None,
     ) -> Outcome:
         """``about_me``: the text came with /profile, so it is about the user for sure."""
         text = text.strip()
-        replayed = await self._replay(update_id, user_id, today)
-        if replayed is not None:
-            outcome, saved = replayed
-            if saved.get("coach_pending") and not saved.get("coach"):
-                coach_view = await self._coach(
-                    update_id, user_id, text, today, source,
-                    journal_done=bool(saved.get("journal", True)),
+        trace = RequestTrace(update_id=update_id, source=source)
+        try:
+            health_blocked = mentions_health(text)
+            replayed: tuple[Outcome, dict[str, Any]] | None = None
+            state = ChatState()
+            cancel = False
+            renaming = False
+            pre_match: PreJevMatch | None = None
+            spec_add_ctx: InterpretContext | None = None
+
+            async with self.uow(read_only=True) as uow:
+                focus_entry: Entry | None = None
+                focus_entry_loaded = False
+                with trace.stage("db_read"):
+                    if not skip_replay:
+                        replayed = await self._replay_in(uow, update_id, user_id, today)
+                    if replayed is None and not health_blocked:
+                        state = (await uow.chat.get(user_id)).for_day(today)
+                        cancel = state.pending is not None and _normal(text) in CANCEL_WORDS
+                        renaming = (
+                            state.pending is not None and state.pending.rename_id is not None
+                        )
+                        profile_open = state.profile_on is not None or about_me
+                        focus_is_kg = False
+                        if (
+                            self.fast_path
+                            and not cancel
+                            and not renaming
+                            and not profile_open
+                            and state.pending is None
+                            and not state.coach_spoke_last
+                            and state.focus is not None
+                            and might_match_numeric_sets(text)
+                        ):
+                            focus_entry = await uow.journal.entry(
+                                user_id, state.focus.exercise_id, state.focus.date
+                            )
+                            focus_entry_loaded = True
+                            if focus_entry is not None and focus_entry.active and focus_entry.sets:
+                                focus_is_kg = all(
+                                    item.load is LoadKind.KG for item in focus_entry.sets
+                                )
+                        if self.fast_path and not cancel and not renaming and not profile_open:
+                            pre_match = match_pre_jev(
+                                text,
+                                has_pending=state.pending is not None,
+                                coach_spoke_last=state.coach_spoke_last,
+                                has_focus=state.focus is not None,
+                                focus_date=state.focus.date if state.focus else None,
+                                focus_is_kg=focus_is_kg,
+                                today=today,
+                            )
+                if (
+                    replayed is None
+                    and not health_blocked
+                    and self.speculative_journal
+                    and not cancel
+                    and not renaming
+                    and not about_me
+                    and state.profile_on is None
+                    and pre_match is None
+                    and state.pending is None
+                    and not state.coach_spoke_last
+                ):
+                    with trace.stage("context"):
+                        spec_add_ctx = await self._context(
+                            uow,
+                            user_id,
+                            state,
+                            today,
+                            intent=MessageIntent.JOURNAL_ADD,
+                            focus_entry=focus_entry if focus_entry_loaded else None,
+                            focus_entry_loaded=focus_entry_loaded,
+                        )
+
+            if replayed is not None:
+                trace.path = "replay"
+                outcome, saved = replayed
+                if saved.get("coach_pending") and not saved.get("coach"):
+                    delivered_early = False
+                    if on_early_view is not None and outcome.views:
+                        for view in outcome.views:
+                            await on_early_view(view, False)
+                        delivered_early = True
+                    coach_view = await self._coach(
+                        update_id, user_id, text, today, source,
+                        journal_done=bool(saved.get("journal", True)),
+                        on_chunk=on_coach_chunk,
+                        trace=trace,
+                    )
+                    if delivered_early:
+                        return Outcome((coach_view,))
+                    return Outcome((*outcome.views, coach_view))
+                return outcome
+
+            if health_blocked:  # before any model call; the text itself is never kept
+                trace.path = "blocked"
+                log.info("health_blocked update_id=%d source=%s", update_id, source)
+                return await self.fail(update_id, user_id, today, HEALTH_BLOCKED, source)
+
+            if cancel and not about_me:
+                trace.path = "cancel"
+                return await self.handle_action(
+                    update_id, user_id, CancelPending(), today, source=source, skip_replay=True
                 )
-                return Outcome((*outcome.views, coach_view))
-            return outcome
-        if mentions_health(text):  # before any model call; the text itself is never kept
-            log.info("health_blocked update_id=%d source=%s", update_id, source)
-            return await self.fail(update_id, user_id, today, HEALTH_BLOCKED, source)
-        async with self.uow(read_only=True) as uow:
-            state = (await uow.chat.get(user_id)).for_day(today)
-            cancel = state.pending is not None and _normal(text) in CANCEL_WORDS
-            renaming = state.pending is not None and state.pending.rename_id is not None
-            route_ctx = RouteContext(
-                has_pending_question=state.pending is not None,
-                pending_question=state.pending.question if state.pending else None,
-                coach_spoke_last=state.coach_spoke_last,
-                profile_open=state.profile_on is not None,
+
+            if isinstance(pre_match, DirectAction):
+                trace.path = "fastpath"
+                trace.intent = MessageIntent.JOURNAL_UNDO.value
+                return await self.handle_action(
+                    update_id, user_id, pre_match.action, today, source=source, skip_replay=True
+                )
+
+            if isinstance(pre_match, FastInterpretation):
+                trace.path = "fastpath"
+                op_action = pre_match.interpretation.operations[0].action
+                trace.intent = (
+                    MessageIntent.JOURNAL_REPEAT.value
+                    if op_action is Action.REPEAT
+                    else MessageIntent.JOURNAL_ADD.value
+                )
+                return await self._execute(
+                    update_id, user_id, today, text, pre_match.interpretation, source, transcript,
+                    on_early_view=on_early_view,
+                    on_coach_chunk=on_coach_chunk,
+                    trace=trace,
+                )
+
+            if renaming and not about_me:
+                # The answer to «Как назвать …?» is a name: the interpreter reads it directly.
+                trace.path = "rename"
+                classification = Classification(MessageIntent.JOURNAL_RENAME, Certainty.HIGH, 1.0)
+                trace.intent = classification.intent.value
+                trace.certainty = classification.certainty.value
+                trace.confidence = classification.confidence
+            elif about_me:
+                trace.path = "profile"
+                classification = Classification(MessageIntent.COACH_PROFILE, Certainty.HIGH, 1.0)
+                trace.intent = classification.intent.value
+                trace.certainty = classification.certainty.value
+                trace.confidence = classification.confidence
+            else:
+                route_ctx = RouteContext(
+                    has_pending_question=state.pending is not None,
+                    pending_question=state.pending.question if state.pending else None,
+                    coach_spoke_last=state.coach_spoke_last,
+                    profile_open=state.profile_on is not None,
+                )
+                if spec_add_ctx is not None:
+                    classify_task = asyncio.create_task(
+                        self._classify(update_id, text, route_ctx, source, trace=trace)
+                    )
+                    t_spec = time.perf_counter()
+                    spec_task = asyncio.create_task(
+                        self._call_interpreter(
+                            text, spec_add_ctx, intent=MessageIntent.JOURNAL_ADD
+                        )
+                    )
+                    try:
+                        classification = await classify_task
+                    except BaseException:
+                        spec_task.cancel()
+                        with suppress(asyncio.CancelledError, Exception):
+                            await spec_task
+                        raise
+                    trace.intent = classification.intent.value
+                    trace.certainty = classification.certainty.value
+                    trace.confidence = classification.confidence
+                    if classification.actionable is MessageIntent.JOURNAL_ADD:
+                        trace.path = "speculative"
+                        try:
+                            understood = await spec_task
+                        except InterpreterError as error:
+                            trace.mark("interpret", round((time.perf_counter() - t_spec) * 1000))
+                            log.info(
+                                "interpret_failed update_id=%d error=%s",
+                                update_id, type(error).__name__,
+                            )
+                            return await self.fail(update_id, user_id, today, FAILED, source)
+                        trace.mark("interpret", round((time.perf_counter() - t_spec) * 1000))
+                        return await self._execute(
+                            update_id, user_id, today, text, understood, source, transcript,
+                            on_early_view=on_early_view,
+                            on_coach_chunk=on_coach_chunk,
+                            trace=trace,
+                        )
+                    spec_task.cancel()
+                    with suppress(asyncio.CancelledError, Exception):
+                        await spec_task
+                else:
+                    classification = await self._classify(
+                        update_id, text, route_ctx, source, trace=trace
+                    )
+                    trace.intent = classification.intent.value
+                    trace.certainty = classification.certainty.value
+                    trace.confidence = classification.confidence
+
+            task = MessageTask(
+                update_id=update_id,
+                user_id=user_id,
+                text=text,
+                today=today,
+                source=source,
+                transcript=transcript,
+                about_me=about_me,
+                on_early_view=on_early_view,
+                on_coach_chunk=on_coach_chunk,
+                trace=trace,
+                state=state,
             )
-        if cancel and not about_me:
-            return await self.handle_action(
-                update_id, user_id, CancelPending(), today, source=source
-            )
-        if renaming and not about_me:
-            # The answer to «Как назвать …?» is a name: the interpreter reads it directly.
-            classification = Classification(MessageIntent.JOURNAL_RENAME, Certainty.HIGH, 1.0)
-        elif about_me:
-            classification = Classification(MessageIntent.COACH_PROFILE, Certainty.HIGH, 1.0)
-        else:
-            classification = await self._classify(update_id, text, route_ctx, source)
-        task = MessageTask(
-            update_id=update_id,
-            user_id=user_id,
-            text=text,
-            today=today,
-            source=source,
-            transcript=transcript,
-            about_me=about_me,
-        )
-        return await self.dispatcher.dispatch(task, classification)
+            return await self.dispatcher.dispatch(task, classification)
+        finally:
+            trace.emit(log)
 
     async def _classify(
-        self, update_id: int, text: str, route_ctx: RouteContext, source: str
+        self,
+        update_id: int,
+        text: str,
+        route_ctx: RouteContext,
+        source: str,
+        *,
+        trace: RequestTrace | None = None,
     ) -> Classification:
         t_jev = time.perf_counter()
         try:
@@ -232,45 +444,162 @@ class ChatService:
                 update_id, source, type(error).__name__, jev_ms,
             )
             classification = Classification(MessageIntent.UNCLEAR, Certainty.LOW, 0.0)
+        if trace is not None:
+            trace.mark("jev", jev_ms)
         return classification
+
+    async def _call_interpreter(
+        self, text: str, context: InterpretContext, *, intent: MessageIntent | None = None
+    ) -> Interpretation:
+        if self._interp_accepts_intent:
+            return await self.interpreter.interpret(text, context, intent=intent)
+        return await self.interpreter.interpret(text, context)
 
     # TaskExecutor implementation used by IntentDispatcher strategies.
 
     async def run_action(self, task: MessageTask, action: UserAction) -> Outcome:
+        if task.trace is not None and task.trace.path == "unknown":
+            task.trace.path = "direct"
         return await self.handle_action(
-            task.update_id, task.user_id, action, task.today, source=task.source
+            task.update_id, task.user_id, action, task.today,
+            source=task.source, skip_replay=True,
         )
 
     async def run_coach(self, task: MessageTask, intent: MessageIntent) -> Outcome:
+        if task.trace is not None and task.trace.path == "unknown":
+            task.trace.path = "coach"
         return await self._execute(
             task.update_id, task.user_id, task.today, task.text,
             Interpretation(coach=True), task.source, task.transcript,
+            coach_intent=intent,
+            on_early_view=task.on_early_view,
+            on_coach_chunk=task.on_coach_chunk,
+            trace=task.trace,
         )
 
     async def run_journal(self, task: MessageTask, intent: MessageIntent) -> Outcome:
-        return await self._interpret_and_execute(task)
+        if task.trace is not None and task.trace.path == "unknown":
+            task.trace.path = "profile" if intent is MessageIntent.COACH_PROFILE else "journal"
+        return await self._interpret_and_execute(task, intent=intent, try_post_jev=True)
 
     async def run_fallback(self, task: MessageTask) -> Outcome:
-        return await self._interpret_and_execute(task)
+        if task.trace is not None and task.trace.path == "unknown":
+            task.trace.path = "fallback"
+        return await self._interpret_and_execute(task, intent=None, try_post_jev=False)
 
-    async def _interpret_and_execute(self, task: MessageTask) -> Outcome:
-        async with self.uow(read_only=True) as uow:
-            state = (await uow.chat.get(task.user_id)).for_day(task.today)
-            context = await self._context(uow, task.user_id, state, task.today)
-        if task.about_me:
+    async def _interpret_and_execute(
+        self,
+        task: MessageTask,
+        *,
+        intent: MessageIntent | None = None,
+        try_post_jev: bool = False,
+    ) -> Outcome:
+        trace = task.trace
+        fast_understood: Interpretation | None = None
+        allow_post_jev = (
+            try_post_jev
+            and self.fast_path
+            and not task.about_me
+            and (task.state is None or task.state.profile_on is None)
+        )
+        if (
+            allow_post_jev
+            and intent is MessageIntent.JOURNAL_SHOW_DAY
+            and task.state is not None
+            and task.state.pending is None
+        ):
+            fast_understood = match_post_jev(
+                intent,
+                task.text,
+                today=task.today,
+                training_days=(),
+                exercises=(),
+                has_focus=task.state.focus is not None,
+                focus_date=task.state.focus.date if task.state.focus else None,
+            )
+
+        context: InterpretContext | None = None
+        if fast_understood is None:
+            with trace.stage("context") if trace else nullcontext():
+                async with self.uow(read_only=True) as uow:
+                    state = (
+                        task.state if task.state is not None
+                        else (await uow.chat.get(task.user_id)).for_day(task.today)
+                    )
+                    preloaded_exercises: list[Exercise] | None = None
+                    preloaded_days: list[date] | None = None
+                    if (
+                        allow_post_jev
+                        and state.pending is None
+                        and state.profile_on is None
+                        and intent in _POST_JEV_INTENTS
+                    ):
+                        if intent is MessageIntent.JOURNAL_SHOW_DAY:
+                            preloaded_days = await uow.journal.training_days(
+                                task.user_id, limit=RECENT_DAYS
+                            )
+                        else:
+                            preloaded_exercises = [
+                                ex for ex, _ in await uow.journal.exercises(task.user_id)
+                            ]
+                        fast_understood = match_post_jev(
+                            intent,
+                            task.text,
+                            today=task.today,
+                            training_days=tuple(preloaded_days or ()),
+                            exercises=preloaded_exercises or (),
+                            has_focus=state.focus is not None,
+                            focus_date=state.focus.date if state.focus else None,
+                        )
+                    if fast_understood is None:
+                        context = await self._context(
+                            uow,
+                            task.user_id,
+                            state,
+                            task.today,
+                            intent=intent,
+                            exercises=preloaded_exercises,
+                            training_days=preloaded_days,
+                            about_me=task.about_me,
+                        )
+
+        if fast_understood is not None:
+            if trace is not None:
+                trace.path = "fastpath"
+            return await self._execute(
+                task.update_id, task.user_id, task.today, task.text,
+                fast_understood, task.source, task.transcript,
+                on_early_view=task.on_early_view,
+                on_coach_chunk=task.on_coach_chunk,
+                trace=trace,
+            )
+
+        assert context is not None
+        if task.about_me and not context.profile_open:
             context = replace(context, profile_open=True)
         try:
-            understood = await self.interpreter.interpret(task.text, context)
+            with trace.stage("interpret") if trace else nullcontext():
+                understood = await self._call_interpreter(task.text, context, intent=intent)
         except InterpreterError as error:
             log.info("interpret_failed update_id=%d error=%s", task.update_id, type(error).__name__)
             return await self.fail(task.update_id, task.user_id, task.today, FAILED, task.source)
         return await self._execute(
             task.update_id, task.user_id, task.today, task.text,
             understood, task.source, task.transcript,
+            on_early_view=task.on_early_view,
+            on_coach_chunk=task.on_coach_chunk,
+            trace=trace,
         )
 
     async def handle_action(
-        self, update_id: int, user_id: int, action: UserAction, today: date, *, source="button"
+        self,
+        update_id: int,
+        user_id: int,
+        action: UserAction,
+        today: date,
+        *,
+        source: str = "button",
+        skip_replay: bool = False,
     ) -> Outcome:
         if isinstance(action, (ListExercises, ListDays, OpenDay)):
             async with self.uow(read_only=True) as uow:
@@ -296,9 +625,10 @@ class ChatService:
                 state = (await uow.chat.get(user_id)).for_day(today)
                 card = await self._card(uow, user_id, today, state.focus, warning=STALE_BUTTON)
                 return Outcome((card,))
-        replayed = await self.replay(update_id, user_id, today)
-        if replayed is not None:
-            return replayed
+        if not skip_replay:
+            replayed = await self.replay(update_id, user_id, today)
+            if replayed is not None:
+                return replayed
         if isinstance(action, RepeatLast):
             repeat = Operation(Action.REPEAT, exercise_id=action.exercise_id, date=today)
             return await self._execute(
@@ -352,6 +682,11 @@ class ChatService:
         understood: Interpretation,
         source: str,
         transcript: str | None,
+        *,
+        coach_intent: MessageIntent | None = None,
+        on_early_view: EarlyViewCallback | None = None,
+        on_coach_chunk: StreamCallback | None = None,
+        trace: RequestTrace | None = None,
     ) -> Outcome:
         views: list[View] = []
         saved = False
@@ -361,29 +696,41 @@ class ChatService:
         )
         if journal:
             try:
-                async with self.uow() as uow:
-                    await self._begin(uow, update_id, user_id)
-                    state = (await uow.chat.get(user_id)).for_day(today)
-                    view, saved = await self._journal(
-                        uow, update_id, user_id, today, text, understood, source, transcript, state
-                    )
-                    views.append(view)
-                    state.coach_spoke_last = False
-                    await uow.chat.save(user_id, state)
-                    record: dict[str, Any] = {"journal": True}
-                    if isinstance(view, ProfileView):
-                        record["profile"] = True
-                    if understood.coach:
-                        record["coach_pending"] = True
-                    asked_day = any(o.action is Action.DAY for o in understood.operations)
-                    if asked_day and isinstance(view, CardView) and view.exercise is None:
-                        record["day"] = view.date.isoformat()  # a replay shows the same day
-                    await uow.updates.put(update_id, user_id, record)
+                with trace.stage("db_write") if trace else nullcontext():
+                    async with self.uow() as uow:
+                        await self._begin(uow, update_id, user_id)
+                        state = (await uow.chat.get(user_id)).for_day(today)
+                        view, saved = await self._journal(
+                            uow, update_id, user_id, today, text, understood, source, transcript,
+                            state,
+                        )
+                        views.append(view)
+                        state.coach_spoke_last = False
+                        await uow.chat.save(user_id, state)
+                        record: dict[str, Any] = {"journal": True}
+                        if isinstance(view, ProfileView):
+                            record["profile"] = True
+                        if understood.coach:
+                            record["coach_pending"] = True
+                        asked_day = any(o.action is Action.DAY for o in understood.operations)
+                        if asked_day and isinstance(view, CardView) and view.exercise is None:
+                            record["day"] = view.date.isoformat()  # a replay shows the same day
+                        await uow.updates.put(update_id, user_id, record)
             except _Replayed:
+                if trace is not None:
+                    trace.path = "replay"
                 return await self.replay(update_id, user_id, today) or Outcome(())
         if understood.coach:
+            if journal and on_early_view is not None:
+                await on_early_view(views.pop(0), saved)
             views.append(
-                await self._coach(update_id, user_id, text, today, source, journal_done=journal)
+                await self._coach(
+                    update_id, user_id, text, today, source,
+                    journal_done=journal,
+                    intent=coach_intent,
+                    on_chunk=on_coach_chunk,
+                    trace=trace,
+                )
             )
         return Outcome(tuple(views), saved)
 
@@ -510,42 +857,62 @@ class ChatService:
         return card, saved
 
     async def _coach(
-        self, update_id, user_id, text, today, source, *, journal_done: bool = False
+        self,
+        update_id,
+        user_id,
+        text,
+        today,
+        source,
+        *,
+        journal_done: bool = False,
+        intent: MessageIntent | None = None,
+        on_chunk: StreamCallback | None = None,
+        trace: RequestTrace | None = None,
     ) -> View:
         try:
-            reply = await self.coach.reply(user_id, text, today)
+            with trace.stage("coach") if trace else nullcontext():
+                reply = await self.coach.reply(
+                    user_id, text, today, intent=intent, on_chunk=on_chunk
+                )
         except CoachError as error:
             log.info("coach_failed update_id=%d error=%s", update_id, type(error).__name__)
+            with trace.stage("db_write") if trace else nullcontext():
+                async with self.uow() as uow:
+                    await uow.lock_user(user_id)
+                    saved = await uow.updates.get(update_id, user_id)
+                    if saved is None:
+                        await self._event(
+                            uow, user_id, "processing_failed", update_id, today, today,
+                            reason=COACH_FAILED, input_type=source,
+                        )
+                        await uow.updates.put(
+                            update_id, user_id, {"journal": False, "failure": COACH_FAILED}
+                        )
+                    elif not saved.get("coach") and not saved.get("failure"):
+                        await self._event(
+                            uow, user_id, "processing_failed", update_id, today, today,
+                            reason=COACH_FAILED, input_type=source,
+                        )
+            return MessageView(COACH_FAILED, live=not journal_done)
+        with trace.stage("db_write") if trace else nullcontext():
             async with self.uow() as uow:
                 await uow.lock_user(user_id)
                 saved = await uow.updates.get(update_id, user_id)
-                if saved is None:
-                    await self._event(uow, user_id, "processing_failed", update_id, today, today,
-                                      reason=COACH_FAILED, input_type=source)
-                    await uow.updates.put(update_id, user_id, {"journal": False,
-                                                               "failure": COACH_FAILED})
-                elif not saved.get("coach") and not saved.get("failure"):
-                    await self._event(uow, user_id, "processing_failed", update_id, today, today,
-                                      reason=COACH_FAILED, input_type=source)
-            return MessageView(COACH_FAILED, live=not journal_done)
-        async with self.uow() as uow:
-            await uow.lock_user(user_id)
-            saved = await uow.updates.get(update_id, user_id)
-            if saved is not None and saved.get("coach"):
-                return MessageView(saved["coach"])
-            learned = await self.coach.remember(uow, user_id, text, reply, today)
-            answer = reply.answer
-            if learned:
-                await self._profile_event(uow, update_id, user_id, today, learned, source)
-                answer += "\n\n✅ В профиль: " + "; ".join(learned.notices) + ". Открыть: /profile"
-            state = await uow.chat.get(user_id)
-            state.coach_spoke_last = True
-            await uow.chat.save(user_id, state)
-            await self._event(uow, user_id, "coach_answered", update_id, today, today,
-                              input_type=source)
-            updated = {"journal": False, **(saved or {}), "coach": answer}
-            updated.pop("coach_pending", None)
-            await uow.updates.put(update_id, user_id, updated)
+                if saved is not None and saved.get("coach"):
+                    return MessageView(saved["coach"])
+                learned = await self.coach.remember(uow, user_id, text, reply, today)
+                answer = reply.answer
+                if learned:
+                    await self._profile_event(uow, update_id, user_id, today, learned, source)
+                    answer += "\n\n✅ В профиль: " + "; ".join(learned.notices) + ". Открыть: /profile"
+                state = await uow.chat.get(user_id)
+                state.coach_spoke_last = True
+                await uow.chat.save(user_id, state)
+                await self._event(uow, user_id, "coach_answered", update_id, today, today,
+                                  input_type=source)
+                updated = {"journal": False, **(saved or {}), "coach": answer}
+                updated.pop("coach_pending", None)
+                await uow.updates.put(update_id, user_id, updated)
         return MessageView(answer)
 
     async def _choose(self, update_id, user_id, action: ChooseOption, today) -> Outcome:
@@ -747,41 +1114,138 @@ class ChatService:
         if await uow.updates.get(update_id, user_id) is not None:
             raise _Replayed()
 
-    async def _context(self, uow, user_id, state: ChatState, today) -> InterpretContext:
-        exercises = [exercise for exercise, _ in await uow.journal.exercises(user_id)]
-        focused = None
-        if state.focus:
-            focused = await uow.journal.exercise(user_id, state.focus.exercise_id)
-        focus_entry = previous = None
+    @staticmethod
+    async def _focused_exercise(
+        uow: UnitOfWork, user_id: int, focus: Focus | None, exercises: list[Exercise]
+    ) -> Exercise | None:
+        if focus is None:
+            return None
+        for ex in exercises:
+            if ex.id == focus.exercise_id:
+                return ex
+        return await uow.journal.exercise(user_id, focus.exercise_id)
+
+    async def _context(
+        self,
+        uow: UnitOfWork,
+        user_id: int,
+        state: ChatState,
+        today: date,
+        *,
+        intent: MessageIntent | None = None,
+        exercises: list[Exercise] | None = None,
+        training_days: list[date] | None = None,
+        focus_entry: Entry | None = None,
+        focus_entry_loaded: bool = False,
+        about_me: bool = False,
+    ) -> InterpretContext:
+        profile_open = state.profile_on is not None or about_me
+        if (
+            intent is MessageIntent.COACH_PROFILE
+            and state.pending is None
+            and (profile_open or state.focus is None)
+        ):
+            memory = await uow.coach.get(user_id)
+            return InterpretContext(
+                today=today,
+                profile=facts(memory.profile, today),
+                profile_open=profile_open,
+            )
+
+        full = (
+            state.pending is not None
+            or profile_open
+            or (intent is MessageIntent.COACH_PROFILE and state.focus is not None)
+            or intent in (
+                None,
+                MessageIntent.MIXED,
+                MessageIntent.UNCLEAR,
+            )
+        )
+        if not full and intent is MessageIntent.JOURNAL_SHOW_DAY:
+            days = (
+                training_days if training_days is not None
+                else await uow.journal.training_days(user_id, limit=RECENT_DAYS)
+            )
+            return InterpretContext(today=today, training_days=tuple(days))
+
+        known = (
+            exercises if exercises is not None
+            else [exercise for exercise, _ in await uow.journal.exercises(user_id)]
+        )
+        focused = await self._focused_exercise(uow, user_id, state.focus, known)
+
+        if not full and intent in (
+            MessageIntent.JOURNAL_SHOW_EXERCISE,
+            MessageIntent.JOURNAL_RENAME,
+        ):
+            return InterpretContext(
+                today=today,
+                exercises=tuple(exercise.name for exercise in known[:MAX_EXERCISE_NAMES]),
+                focus_exercise=focused.name if focused else None,
+                focus_date=state.focus.date if focused else None,
+            )
+
+        need_previous = full or intent is MessageIntent.JOURNAL_REPEAT
+        need_day_entries = full or intent in (
+            MessageIntent.JOURNAL_UPDATE,
+            MessageIntent.JOURNAL_DELETE,
+        )
+        need_training_days = full
+        need_memory = full
+
+        loaded_focus_entry: Entry | None = None
+        previous: Entry | None = None
         if focused:
-            focus_entry = await uow.journal.entry(user_id, focused.id, state.focus.date)
-            if focus_entry is not None and not focus_entry.active:
-                focus_entry = None
-            previous = await uow.journal.previous_entry(user_id, focused.id, state.focus.date)
-        day_entries = [
-            entry for entry in await uow.journal.day_entries(user_id, today)
-            if focus_entry is None or entry.id != focus_entry.id
-        ]
-        training_days = await uow.journal.training_days(user_id, limit=RECENT_DAYS)
+            if focus_entry_loaded:
+                loaded_focus_entry = focus_entry
+            else:
+                loaded_focus_entry = await uow.journal.entry(user_id, focused.id, state.focus.date)
+            if loaded_focus_entry is not None and not loaded_focus_entry.active:
+                loaded_focus_entry = None
+            if need_previous:
+                previous = await uow.journal.previous_entry(user_id, focused.id, state.focus.date)
+
+        day_entries: list[Entry] = []
+        if need_day_entries:
+            day_entries = [
+                entry for entry in await uow.journal.day_entries(user_id, today)
+                if loaded_focus_entry is None or entry.id != loaded_focus_entry.id
+            ]
+
+        days_tuple: tuple[date, ...] = ()
+        if need_training_days:
+            days = (
+                training_days if training_days is not None
+                else await uow.journal.training_days(user_id, limit=RECENT_DAYS)
+            )
+            days_tuple = tuple(days)
+
         coach_reply = None
-        memory = await uow.coach.get(user_id)
-        if state.coach_spoke_last:
-            spoken = [turn["content"] for turn in memory.turns if turn.get("role") == "assistant"]
-            coach_reply = spoken[-1][:COACH_REPLY_CONTEXT] if spoken else None
+        profile_facts: dict[str, Any] = {}
+        if need_memory:
+            memory = await uow.coach.get(user_id)
+            profile_facts = facts(memory.profile, today)
+            if state.coach_spoke_last:
+                spoken = [
+                    turn["content"] for turn in memory.turns if turn.get("role") == "assistant"
+                ]
+                coach_reply = spoken[-1][:COACH_REPLY_CONTEXT] if spoken else None
+
         return InterpretContext(
             today=today,
-            exercises=tuple(exercise.name for exercise in exercises[:MAX_EXERCISE_NAMES]),
+            exercises=tuple(exercise.name for exercise in known[:MAX_EXERCISE_NAMES]),
             focus_exercise=focused.name if focused else None,
             focus_date=state.focus.date if focused else None,
-            focus=_brief(focus_entry),
+            focus=_brief(loaded_focus_entry),
             previous=_brief(previous),
             day_entries=tuple(_brief(entry) for entry in day_entries),
             pending=PendingBrief(tuple(state.pending.messages), state.pending.question)
             if state.pending else None,
             coach_reply=coach_reply,
-            training_days=tuple(training_days),
-            profile=facts(memory.profile, today),
-            profile_open=state.profile_on is not None,
+            training_days=days_tuple,
+            profile=profile_facts,
+            profile_open=profile_open,
         )
 
     async def _card(

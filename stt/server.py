@@ -1,6 +1,10 @@
 """Local Russian speech recognition for the bot's multipart WAV requests."""
 
+import logging
+import os
+import time
 import wave
+from collections.abc import Mapping
 from threading import Lock
 from typing import Annotated
 
@@ -11,10 +15,63 @@ import uvicorn
 from fastapi import FastAPI, Form, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 
+log = logging.getLogger(__name__)
+
 MODEL = "gigaam-v3-e2e-ctc"
 RATE = 16_000
 MAX_FRAMES = 90 * RATE
 MAX_BODY = MAX_FRAMES * 2 + 64 * 1024  # WAV header and multipart fields
+_UNSET = object()
+_TRUTHY = frozenset({"1", "true", "yes"})
+
+
+def _parse_positive_int(env: Mapping[str, str], name: str, default: int) -> int:
+    raw = (env.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a positive integer") from None
+    if value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
+def _parse_bool(env: Mapping[str, str], name: str) -> bool:
+    return (env.get(name) or "").strip().lower() in _TRUTHY
+
+
+def build_session_options(
+    env: Mapping[str, str] | None = None,
+    cpu_count: int | None | object = _UNSET,
+):
+    source = os.environ if env is None else env
+    cores = os.cpu_count() if cpu_count is _UNSET else cpu_count
+    default_intra = min(cores if isinstance(cores, int) and cores > 0 else 2, 4)
+
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = _parse_positive_int(
+        source, "STT_INTRA_OP_THREADS", default_intra
+    )
+    options.inter_op_num_threads = _parse_positive_int(
+        source, "STT_INTER_OP_THREADS", 1
+    )
+    if _parse_bool(source, "STT_LOW_MEMORY"):
+        options.enable_cpu_mem_arena = False
+        options.enable_mem_pattern = False
+        options.add_session_config_entry("session.disable_prepacking", "1")
+    else:
+        options.enable_cpu_mem_arena = True
+        options.enable_mem_pattern = True
+        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    return options
+
+
+def warmup_model(model) -> None:
+    started = time.monotonic()
+    _ = model.recognize(np.zeros(RATE // 2, dtype=np.float32))
+    log.info("stt_warmup_done warmup_ms=%d", round((time.monotonic() - started) * 1000))
 
 
 class _BodyTooLarge(Exception):
@@ -74,23 +131,32 @@ def decode_wav(stream):
                 raise HTTPException(400, "Incomplete WAV")
     except (EOFError, wave.Error):
         raise HTTPException(400, "Invalid WAV") from None
-    return np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+    audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+    audio /= 32768.0
+    return audio
 
 
 def segments(audio):
     # GigaAM is trained on short utterances. Look for a pause before each split.
-    while len(audio) > 10 * RATE:
-        start = 7 * RATE
-        window = RATE // 10
-        candidates = audio[start : 10 * RATE].reshape(-1, window)
-        quietest = int(np.mean(candidates**2, axis=1).argmin())
-        split = start + quietest * window + window // 2
-        yield audio[:split]
-        audio = audio[split:]
+    max_len = 10 * RATE
+    start = 7 * RATE
+    window = RATE // 10
+    offset = 0
+    total = len(audio)
+    while total - offset > max_len:
+        candidates = audio[offset + start : offset + max_len].reshape(-1, window)
+        energies = np.einsum("ij,ij->i", candidates, candidates)
+        quietest = int(energies.argmin())
+        split = offset + start + quietest * window + window // 2
+        yield audio[offset:split]
+        offset = split
+    tail = audio[offset:]
     # The feature extractor needs a full analysis window even for a short tail.
-    if len(audio) < RATE // 10:
-        audio = np.pad(audio, (0, RATE // 10 - len(audio)))
-    yield audio
+    if len(tail) < window:
+        padded = np.zeros(window, dtype=tail.dtype)
+        padded[: len(tail)] = tail
+        tail = padded
+    yield tail
 
 
 def create_app(model):
@@ -119,8 +185,18 @@ def create_app(model):
             raise HTTPException(400, "Missing WAV file")
         file.file.seek(0)
         audio = decode_wav(file.file)
+        chunks = list(segments(audio))
+        started = time.monotonic()
         with inference:
-            text = " ".join(model.recognize(chunk) for chunk in segments(audio)).strip()
+            parts = [model.recognize(chunk) for chunk in chunks]
+        infer_ms = round((time.monotonic() - started) * 1000)
+        log.info(
+            "stt_request audio_sec=%.2f chunks=%d infer_ms=%d",
+            len(audio) / RATE,
+            len(chunks),
+            infer_ms,
+        )
+        text = " ".join(parts).strip()
         if not text:
             raise HTTPException(422, "No speech recognized")
         return {"text": text}
@@ -129,11 +205,8 @@ def create_app(model):
 
 
 if __name__ == "__main__":
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 2
-    options.enable_cpu_mem_arena = False
-    options.enable_mem_pattern = False
-    options.add_session_config_entry("session.disable_prepacking", "1")
+    logging.basicConfig(level=logging.INFO)
+    options = build_session_options()
     model = onnx_asr.load_model(
         MODEL,
         path="model",
@@ -141,4 +214,5 @@ if __name__ == "__main__":
         sess_options=options,
         providers=["CPUExecutionProvider"],
     )
+    warmup_model(model)
     uvicorn.run(create_app(model), host="0.0.0.0", port=8080, access_log=False)

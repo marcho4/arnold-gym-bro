@@ -1,7 +1,10 @@
+import asyncio
+import inspect
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from datetime import date, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, F, Router
@@ -22,15 +25,19 @@ from ...application.views import (
     Outcome,
     Undo,
     UserAction,
+    View,
 )
 from . import status
 from .callbacks import decode
 from .filters import IsAdmin
-from .messenger import Messenger, safe_error
+from .messenger import Messenger, delete_message, safe_error
+from .streaming import CoachStream
 from .voice import VoiceReader
 
 log = logging.getLogger(__name__)
 Clock = Callable[[], datetime]
+EarlyViewCallback = Callable[[View, bool], Awaitable[None]]
+CoachChunkCallback = Callable[[str], Awaitable[None]]
 
 VOICE_FAILED = (
     "Не удалось распознать голосовое. Отправьте ещё раз (до 90 секунд) или напишите текстом."
@@ -38,6 +45,21 @@ VOICE_FAILED = (
 UNSUPPORTED = "Пришлите текст или голосовое: например, «жим лёжа 60 на 12»."
 UNKNOWN_COMMAND = "Такой команды нет. Список — в меню слева от поля ввода или /help."
 FAILED = "Что-то пошло не так. Попробуйте ещё раз."
+
+
+def _supported_kwargs(fn: Callable[..., Any]) -> frozenset[str] | None:
+    """Return accepted keyword parameter names, or None when fn accepts **kwargs."""
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return frozenset()
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params):
+        return None
+    return frozenset(
+        p.name
+        for p in params
+        if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    )
 
 
 class ChatHandlers:
@@ -48,9 +70,13 @@ class ChatHandlers:
         messenger: Messenger,
         zone: ZoneInfo,
         clock: Clock,
+        stream_coach: bool = True,
     ):
         self.chat, self.voice, self.messenger = chat, voice, messenger
-        self.zone, self.clock = zone, clock
+        self.zone, self.clock, self.stream_coach = zone, clock, stream_coach
+        self._handle_text_kwargs = (
+            _supported_kwargs(chat.handle_text) if hasattr(chat, "handle_text") else frozenset()
+        )
 
     def register(self, router: Router) -> None:
         router.message.register(self.on_help, Command("start", "help", ignore_case=True))
@@ -76,6 +102,158 @@ class ChatHandlers:
     async def _show(self, bot: Bot, message: Message, outcome: Outcome) -> None:
         await self.messenger.show(bot, message.chat.id, message.from_user.id, outcome)
 
+    @staticmethod
+    async def _cleanup(
+        bot: Bot,
+        message: Message,
+        deletes: list[int],
+        saved: bool,
+        *,
+        finish_reaction: bool = True,
+    ) -> None:
+        tasks: list[Awaitable[None]] = [
+            delete_message(bot, message.chat.id, mid) for mid in deletes
+        ]
+        if finish_reaction:
+            tasks.append(status.finish(bot, message, saved))
+        if len(tasks) == 1:
+            await tasks[0]
+        elif tasks:
+            await asyncio.gather(*tasks)
+
+    async def _call_handle_text(
+        self,
+        update_id: int,
+        user_id: int,
+        text: str,
+        today: date,
+        *,
+        source: str = "text",
+        transcript: str | None = None,
+        about_me: bool = False,
+        skip_replay: bool = False,
+        on_early_view: EarlyViewCallback | None = None,
+        on_coach_chunk: CoachChunkCallback | None = None,
+    ) -> Outcome:
+        kwargs: dict[str, Any] = {}
+        if source != "text":
+            kwargs["source"] = source
+        if transcript is not None:
+            kwargs["transcript"] = transcript
+        optional: dict[str, Any] = {}
+        if about_me:
+            optional["about_me"] = True
+        if skip_replay:
+            optional["skip_replay"] = True
+        if on_early_view is not None:
+            optional["on_early_view"] = on_early_view
+        if on_coach_chunk is not None:
+            optional["on_coach_chunk"] = on_coach_chunk
+        supported = self._handle_text_kwargs
+        for key, value in optional.items():
+            if supported is None or key in supported:
+                kwargs[key] = value
+        return await self.chat.handle_text(update_id, user_id, text, today, **kwargs)
+
+    async def _handle_turn(
+        self,
+        message: Message,
+        bot: Bot,
+        work_fn: Callable[[EarlyViewCallback, CoachChunkCallback | None], Awaitable[Outcome]],
+    ) -> None:
+        chat_id, user_id = message.chat.id, message.from_user.id
+        stream = CoachStream(bot, chat_id) if self.stream_coach else None
+        early_views: list[View] = []
+        early_saved = False
+        early_reacted_saved = False
+
+        async with status.working(bot, message) as work:
+            async def on_early_view(view: View, saved: bool) -> None:
+                nonlocal early_saved, early_reacted_saved
+                early_views.append(view)
+                early_saved = early_saved or saved
+                early_deletes: list[int] = []
+                await self.messenger.show(
+                    bot,
+                    chat_id,
+                    user_id,
+                    Outcome((view,), saved=saved),
+                    defer_deletes=early_deletes,
+                )
+                tasks: list[Awaitable[None]] = [
+                    delete_message(bot, chat_id, mid) for mid in early_deletes
+                ]
+                if saved and not early_reacted_saved:
+                    early_reacted_saved = True
+
+                    async def _mark_saved() -> None:
+                        await work.wait_seen()
+                        await status.finish(bot, message, True)
+
+                    tasks.append(_mark_saved())
+                if len(tasks) == 1:
+                    await tasks[0]
+                elif tasks:
+                    await asyncio.gather(*tasks)
+
+            try:
+                outcome = await work_fn(on_early_view, stream.on_chunk if stream else None)
+            except BaseException:
+                if stream is not None and stream.started and stream.message_id is not None:
+                    await delete_message(bot, chat_id, stream.message_id)
+                raise
+
+        remaining = list(outcome.views)
+        for delivered in early_views:
+            for idx, view in enumerate(remaining):
+                if view == delivered:
+                    remaining.pop(idx)
+                    break
+
+        streamed_tail: MessageView | None = None
+        if (
+            stream is not None
+            and stream.started
+            and remaining
+            and isinstance(remaining[-1], MessageView)
+            and not remaining[-1].live
+        ):
+            streamed_tail = remaining.pop()
+
+        deletes: list[int] = []
+        if (
+            stream is not None
+            and stream.started
+            and streamed_tail is None
+            and stream.message_id is not None
+        ):
+            deletes.append(stream.message_id)
+        if remaining:
+            await self.messenger.show(
+                bot,
+                chat_id,
+                user_id,
+                Outcome(tuple(remaining), saved=outcome.saved),
+                defer_deletes=deletes,
+            )
+        if streamed_tail is not None:
+            if not await stream.finalize(streamed_tail.text):
+                await self.messenger.show(
+                    bot,
+                    chat_id,
+                    user_id,
+                    Outcome((streamed_tail,)),
+                    defer_deletes=deletes,
+                )
+
+        await self._cleanup(
+            bot,
+            message,
+            deletes,
+            early_saved or outcome.saved,
+            finish_reaction=not early_reacted_saved,
+        )
+
     async def on_help(self, message: Message, bot: Bot) -> None:
         await self._show(bot, message, await self.chat.help())
 
@@ -85,8 +263,11 @@ class ChatHandlers:
                 update.update_id, message.from_user.id, action, self._day(message),
                 source="command",
             )
-        await self._show(bot, message, outcome)
-        await status.finish(bot, message, outcome.saved)
+        deletes: list[int] = []
+        await self.messenger.show(
+            bot, message.chat.id, message.from_user.id, outcome, defer_deletes=deletes
+        )
+        await self._cleanup(bot, message, deletes, outcome.saved)
 
     async def on_today(self, message: Message, bot: Bot, event_update: Update) -> None:
         await self._command(message, bot, event_update, OpenDay())
@@ -128,44 +309,77 @@ class ChatHandlers:
     async def _text(
         self, message: Message, bot: Bot, update: Update, text: str, *, about_me: bool = False
     ) -> None:
-        async with status.working(bot, message):
-            outcome = await self.chat.handle_text(
-                update.update_id, message.from_user.id, text, self._day(message),
+        await self._handle_turn(
+            message,
+            bot,
+            lambda on_early, on_chunk: self._call_handle_text(
+                update.update_id,
+                message.from_user.id,
+                text,
+                self._day(message),
                 about_me=about_me,
-            )
-        await self._show(bot, message, outcome)
-        await status.finish(bot, message, outcome.saved)
+                on_early_view=on_early,
+                on_coach_chunk=on_chunk,
+            ),
+        )
 
     async def on_voice(self, message: Message, bot: Bot, event_update: Update) -> None:
         update_id, user_id, day = event_update.update_id, message.from_user.id, self._day(message)
-        async with status.working(bot, message):
+
+        async def run(
+            on_early: EarlyViewCallback,
+            on_chunk: CoachChunkCallback | None,
+        ) -> Outcome:
             # A redelivered update must not download and transcribe the voice again.
             outcome = await self.chat.replay(update_id, user_id, day)
-            if outcome is None:
-                try:
-                    text = await self.voice.transcribe(bot, message.voice)
-                except VoiceReader.ERRORS as error:
-                    log.info("voice_failed %s", safe_error(error))
-                    outcome = await self.chat.fail(update_id, user_id, day, VOICE_FAILED, "voice")
-                else:
-                    outcome = await self.chat.handle_text(
-                        update_id, user_id, text, day, source="voice", transcript=text
-                    )
-        await self._show(bot, message, outcome)
-        await status.finish(bot, message, outcome.saved)
+            if outcome is not None:
+                return outcome
+            try:
+                text = await self.voice.transcribe(bot, message.voice)
+            except VoiceReader.ERRORS as error:
+                log.info("voice_failed %s", safe_error(error))
+                return await self.chat.fail(update_id, user_id, day, VOICE_FAILED, "voice")
+            return await self._call_handle_text(
+                update_id,
+                user_id,
+                text,
+                day,
+                source="voice",
+                transcript=text,
+                skip_replay=True,
+                on_early_view=on_early,
+                on_coach_chunk=on_chunk,
+            )
+
+        await self._handle_turn(message, bot, run)
 
     async def on_button(self, query: CallbackQuery, bot: Bot, event_update: Update) -> None:
-        with suppress(TelegramAPIError):
-            await query.answer()  # Stop the spinner even if the work below fails.
+        async def _answer() -> None:
+            with suppress(TelegramAPIError):
+                await query.answer()  # Stop the spinner even if the work below fails.
+
+        answered = asyncio.create_task(_answer())
         chat_id = query.message.chat.id
-        # A callback has no timestamp, and the message it is attached to can be old.
-        async with ChatActionSender.typing(bot=bot, chat_id=chat_id):
-            outcome = await self.chat.handle_action(
-                event_update.update_id, query.from_user.id, decode(query.data), self._now()
+        try:
+            # A callback has no timestamp, and the message it is attached to can be old.
+            async with ChatActionSender.typing(bot=bot, chat_id=chat_id):
+                await asyncio.sleep(0)
+                outcome = await self.chat.handle_action(
+                    event_update.update_id, query.from_user.id, decode(query.data), self._now()
+                )
+            await self.messenger.show(
+                bot, chat_id, query.from_user.id, outcome, edit=query.message.message_id
             )
-        await self.messenger.show(
-            bot, chat_id, query.from_user.id, outcome, edit=query.message.message_id
-        )
+        except asyncio.CancelledError:
+            if not answered.done():
+                answered.cancel()
+            with suppress(BaseException):
+                await answered
+            raise
+        finally:
+            if not answered.cancelled():
+                with suppress(Exception):
+                    await answered
 
 
 class AdminHandlers:

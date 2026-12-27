@@ -1,6 +1,10 @@
 services:
   local:
     build: ./stt
+    environment:
+      STT_INTRA_OP_THREADS: ${STT_INTRA_OP_THREADS:-}
+      STT_INTER_OP_THREADS: ${STT_INTER_OP_THREADS:-1}
+      STT_LOW_MEMORY: ${STT_LOW_MEMORY:-false}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=3)"]
       interval: 30s

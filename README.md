@@ -56,10 +56,15 @@ docker compose logs bot
 
 | Переменные | Назначение |
 |---|---|
-| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | Базовый URL шлюза, Bearer-ключ и модель для `/chat/completions`. Модели нужна поддержка строгого `response_format.json_schema`, а для анализа — function calling (`tools`, `tool_choice`). |
-| `PROGRAM_MODEL` | Модель для `/program`, по умолчанию `anthropic/claude-opus-5.5` с `reasoning.effort = xhigh`. Использует `LLM_BASE_URL` и `LLM_API_KEY`. |
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | Базовый URL шлюза, Bearer-ключ и базовая модель для `/chat/completions`. Модели нужна поддержка строгого `response_format.json_schema`, а для анализа — function calling (`tools`, `tool_choice`). |
+| `INTERPRETER_MODEL`, `FAST_INTERPRETER_MODEL`, `COACH_MODEL`, `FAST_COACH_MODEL` | Опциональные модели для разных задач (по умолчанию наследуют `LLM_MODEL`): полный fallback-разбор, быстрый парсер дневника/профиля (`JOURNAL_*`, `COACH_PROFILE`), глубокий тренер (`PROGRESS`, `PROGRAM`, `RECOVERY`) и быстрый тренер (`GENERAL`, `TECHNIQUE`, `NUTRITION`, `/share`). |
+| `INTERPRETER_REASONING_EFFORT`, `FAST_INTERPRETER_REASONING_EFFORT`, `COACH_REASONING_EFFORT`, `FAST_COACH_REASONING_EFFORT` | Опциональный `reasoning.effort` для каждого слота (`minimal`/`low`/`medium`/`high`/`xhigh`, `disable` — явно передать `reasoning.enabled=false`, `none`/`off`/`0` — не отправлять параметр). |
+| `INTENT_MODELS` | Точечные переопределения по интентам в формате `intent=model[@effort]` через запятую, например `journal_add=google/gemini-2.5-flash-lite@disable,coach_progress=anthropic/claude-sonnet-4.5@medium`. |
+| `STREAM_COACH`, `FAST_PATH_ENABLED`, `SPECULATIVE_JOURNAL`, `CONCURRENT_UPDATES`, `HTTP_KEEPALIVE_EXPIRY` | Тонкая настройка скорости: стриминг ответов тренера (`true`), детерминированные fast-path'ы без LLM (`true`), спекулятивный параллельный запуск `Jev || FastInterpreter` (`false`), параллельные апдейты разных пользователей (`false`), время жизни keep-alive соединений в секундах (`120`). |
+| `PROGRAM_MODEL`, `PROGRAM_REASONING_EFFORT` | Модель для `/program`, по умолчанию `anthropic/claude-opus-5.5` с `reasoning.effort = xhigh`. Использует `LLM_BASE_URL` и `LLM_API_KEY`. |
 | `JEV_MODEL` | Модель-классификатор TypeSafe Jev, которая определяет интент сообщения через `/api/alpha/decisions` и маршрутизирует его в нужный хэндлер (`coach`, `undo`, `cancel`, `journal`, `fallback`). Использует `LLM_BASE_URL` и `LLM_API_KEY`. По умолчанию — `typesafe/jev-1.14`. |
 | `STT_BASE_URL`, `STT_API_KEY`, `STT_MODEL` | В режиме `api` задают базовый URL, Bearer-ключ и модель для `/audio/transcriptions`. Пустые URL и ключ независимо наследуются из настроек LLM. Шлюз должен поддерживать multipart WAV. Модель по умолчанию — `openai/whisper-large-v3`. |
+| `STT_INTRA_OP_THREADS`, `STT_INTER_OP_THREADS`, `STT_LOW_MEMORY` | Тюнинг локального ONNX-инференса GigaAM: число потоков CPU (по умолчанию `min(vCPU, 4)`), межпоточных (`1`) и режим экономии памяти (`false`, включите `true` на серверах с малым объёмом RAM). |
 | `ADMIN_IDS` | Telegram ID администраторов через запятую. Пусто — бот отказывает всем, но сообщает каждому его ID. |
 | `APP_TIMEZONE` | Часовой пояс IANA для тренировочной даты. По умолчанию `Europe/Moscow`. |
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Подключение бота и Alembic к PostgreSQL 16 по внутреннему имени `db`. Порт базы доступен внутри сети Compose. |

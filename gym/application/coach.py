@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+import inspect
 import json
 from datetime import date, tzinfo
 from typing import Any
@@ -6,8 +8,17 @@ from ..domain.errors import DomainError
 from ..domain.metrics import summarize_workouts
 from ..domain.profile import ProfilePatch, facts
 from ..domain.workout import Entry
-from .ports import Coach, CoachContext, CoachReply, HistoryQuery, UnitOfWork, UnitOfWorkFactory
+from .ports import (
+    Coach,
+    CoachContext,
+    CoachReply,
+    HistoryQuery,
+    StreamCallback,
+    UnitOfWork,
+    UnitOfWorkFactory,
+)
 from .profile import ProfileChanged, ProfileService
+from .routing import MessageIntent
 
 HISTORY_LIMIT = 100
 DETAIL_LIMIT = 40
@@ -20,6 +31,63 @@ MAX_SETS = 50
 MAX_NOTE = 200
 
 
+@dataclass(frozen=True)
+class CoachDataProfile:
+    """Data-loading budget for one coach intent."""
+
+    load_history: bool
+    history_limit: int = 0
+    detail_limit: int = 0
+    load_program: bool = False
+
+
+_FULL_PROFILE = CoachDataProfile(
+    load_history=True,
+    history_limit=HISTORY_LIMIT,
+    detail_limit=DETAIL_LIMIT,
+    load_program=True,
+)
+_MEMORY_ONLY_PROFILE = CoachDataProfile(load_history=False, load_program=False)
+
+COACH_DATA_PROFILES: dict[MessageIntent, CoachDataProfile] = {
+    MessageIntent.COACH_GENERAL: _MEMORY_ONLY_PROFILE,
+    MessageIntent.COACH_PROFILE: _MEMORY_ONLY_PROFILE,
+    MessageIntent.COACH_TECHNIQUE: _MEMORY_ONLY_PROFILE,
+    MessageIntent.COACH_NUTRITION: CoachDataProfile(
+        load_history=True, history_limit=30, detail_limit=0, load_program=False
+    ),
+    MessageIntent.COACH_RECOVERY: CoachDataProfile(
+        load_history=True, history_limit=40, detail_limit=20, load_program=False
+    ),
+    MessageIntent.COACH_PROGRESS: _FULL_PROFILE,
+    MessageIntent.COACH_PROGRAM: _FULL_PROFILE,
+}
+
+
+def data_profile_for(intent: MessageIntent | None) -> CoachDataProfile:
+    if intent is None:
+        return _FULL_PROFILE
+    return COACH_DATA_PROFILES.get(intent, _FULL_PROFILE)
+
+
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        p.kind is inspect.Parameter.VAR_KEYWORD
+        or (
+            p.name == name
+            and p.kind in (
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
+            )
+        )
+        for p in params
+    )
+
+
 def _records(entry: Entry) -> list[dict[str, Any]]:
     return [item.record(number) for number, item in enumerate(entry.sets, 1)]
 
@@ -28,12 +96,29 @@ class CoachService:
     def __init__(self, uow: UnitOfWorkFactory, coach: Coach, zone: tzinfo):
         self.uow, self.coach, self.zone = uow, coach, zone
         self.profile = ProfileService()
+        self._coach_accepts_intent = _accepts_kwarg(coach.reply, "intent")
+        self._coach_accepts_stream = _accepts_kwarg(coach.reply, "on_chunk")
 
-    async def reply(self, user_id: int, text: str, today: date) -> CoachReply:
+    async def reply(
+        self,
+        user_id: int,
+        text: str,
+        today: date,
+        *,
+        intent: MessageIntent | None = None,
+        on_chunk: StreamCallback | None = None,
+    ) -> CoachReply:
+        profile = data_profile_for(intent)
+        raw_entries: list[Entry] = []
+        ready = None
         async with self.uow(read_only=True) as uow:
             memory = await uow.coach.get(user_id)
-            raw_entries = await uow.journal.history(user_id, limit=HISTORY_LIMIT + 1, until=today)
-            ready = await uow.programs.latest(user_id, "ready")
+            if profile.load_history:
+                raw_entries = await uow.journal.history(
+                    user_id, limit=profile.history_limit + 1, until=today
+                )
+            if profile.load_program:
+                ready = await uow.programs.latest(user_id, "ready")
         program = None
         if ready is not None and ready.text:
             made = ready.created_at.astimezone(self.zone).date()  # stored in UTC
@@ -44,39 +129,65 @@ class CoachService:
                 "days_per_week": ready.days_per_week,
                 "text": ready.text,
             }
-        history_is_complete = len(raw_entries) <= HISTORY_LIMIT
-        entries = raw_entries[:HISTORY_LIMIT]
-        details = []
-        for entry in entries[:DETAIL_LIMIT]:
-            records = _records(entry)
-            details.append({
-                "exercise": entry.exercise.name,
-                "date": entry.date.isoformat(),
-                "sets": records[-SET_DETAIL_LIMIT:],
-                "total_sets": len(records),
-                "session_note": entry.session_note,
-                "plan": entry.plan,
-            })
+        details: list[dict[str, Any]] = []
+        if profile.load_history:
+            history_is_complete = len(raw_entries) <= profile.history_limit
+            entries = raw_entries[:profile.history_limit]
+            for entry in entries[:profile.detail_limit]:
+                records = _records(entry)
+                details.append({
+                    "exercise": entry.exercise.name,
+                    "date": entry.date.isoformat(),
+                    "sets": records[-SET_DETAIL_LIMIT:],
+                    "total_sets": len(records),
+                    "session_note": entry.session_note,
+                    "plan": entry.plan,
+                })
+            history_scope: dict[str, Any] = {
+                "max_records": profile.history_limit,
+                "analyzed_records": len(entries),
+                "details_records": len(details),
+                "sets_per_detail_limit": SET_DETAIL_LIMIT,
+                "history_is_complete": history_is_complete,
+            }
+            summary = summarize_workouts(entries, today)
+            if profile.detail_limit == 0:
+                metrics: dict[str, Any] = {
+                    "scope": summary["scope"],
+                    "totals": summary["totals"],
+                    "last_7_days": summary["last_7_days"],
+                    "last_28_days": summary["last_28_days"],
+                }
+            else:
+                metrics = summary
+        else:
+            history_scope = {
+                "max_records": 0,
+                "analyzed_records": 0,
+                "details_records": 0,
+                "sets_per_detail_limit": SET_DETAIL_LIMIT,
+                "history_is_complete": False,
+            }
+            metrics = {}
         context = CoachContext(
             today=today,
             profile=facts(memory.profile, today),
             conversation=memory.turns,
             history=details,
-            history_scope={
-                "max_records": HISTORY_LIMIT,
-                "analyzed_records": len(entries),
-                "details_records": len(details),
-                "sets_per_detail_limit": SET_DETAIL_LIMIT,
-                "history_is_complete": history_is_complete,
-            },
-            metrics=summarize_workouts(entries, today),
+            history_scope=history_scope,
+            metrics=metrics,
             program=program,
         )
 
         async def search(query: HistoryQuery) -> dict[str, Any]:
             return await self.search(user_id, today, query)
 
-        return await self.coach.reply(text, context, search)
+        kwargs: dict[str, Any] = {}
+        if self._coach_accepts_intent:
+            kwargs["intent"] = intent
+        if self._coach_accepts_stream:
+            kwargs["on_chunk"] = on_chunk
+        return await self.coach.reply(text, context, search, **kwargs)
 
     async def remember(
         self, uow: UnitOfWork, user_id: int, text: str, reply: CoachReply, today: date

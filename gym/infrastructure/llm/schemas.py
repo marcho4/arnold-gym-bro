@@ -88,6 +88,84 @@ class InterpretationModel(_Model):
     )
 
 
+class AddSetModel(_Model):
+    kg: float | None
+    reps: int | None
+    load: LoadName | None
+    rir: int | None = Field(description="reps in reserve, 0..10")
+    note: str | None
+    is_warmup: bool = Field(description="true if explicitly warmup, else false")
+
+
+class AddOperationModel(_Model):
+    exercise: str | None
+    date: str | None = Field(description="YYYY-MM-DD; null = today or the focus date")
+    sets: list[AddSetModel]
+    session_note: str | None
+    plan: str | None
+
+
+class AddInterpretModel(_Model):
+    operations: list[AddOperationModel]
+    coach: bool
+    question: str | None
+    options: list[str]
+
+
+class EditOperationModel(_Model):
+    action: Literal["update", "delete", "add"]
+    exercise: str | None
+    date: str | None = Field(description="YYYY-MM-DD; null = today or the focus date")
+    sets: list[SetModel]
+    session_note: str | None
+    plan: str | None
+
+
+class EditInterpretModel(_Model):
+    operations: list[EditOperationModel]
+    coach: bool
+    question: str | None
+    options: list[str]
+
+
+class RepeatInterpretModel(_Model):
+    exercise: str | None
+    date: str | None = Field(description="YYYY-MM-DD; null = today")
+    sets: list[SetModel]
+    coach: bool
+    question: str | None
+    options: list[str]
+
+
+class ShowDayInterpretModel(_Model):
+    date: str | None = Field(description="YYYY-MM-DD; null = today")
+    coach: bool
+    question: str | None
+    options: list[str]
+
+
+class ShowExerciseInterpretModel(_Model):
+    exercise: str | None
+    date: str | None = Field(description="YYYY-MM-DD; null = latest or today")
+    coach: bool
+    question: str | None
+    options: list[str]
+
+
+class RenameInterpretModel(_Model):
+    exercise: str | None
+    new_name: str | None
+    question: str | None
+    options: list[str]
+
+
+class ProfileInterpretModel(_Model):
+    profile: ProfileModel | None
+    coach: bool
+    question: str | None
+    options: list[str]
+
+
 class HistoryQueryArgs(_Model):
     start_date: date
     end_date: date

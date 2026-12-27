@@ -222,7 +222,6 @@ async def test_a_message_gets_seen_typing_saved_and_one_card(tg):
     assert "<b>Жим лёжа</b>\n40×12 · 70×10" in tg.wire.sent()[-1].text
     assert "разминка" not in tg.wire.sent()[-1].text
 
-    tg.expect(said(op("add", None, s(70, 8))))
     calls = await tg.send("ещё 70 на 8")
     (second,) = [c for c in calls if isinstance(c, SendMessage)]
     (deleted,) = [c for c in calls if isinstance(c, DeleteMessage)]

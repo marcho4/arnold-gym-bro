@@ -5,7 +5,7 @@ from typing import Any
 import httpx
 
 from ...application.ports import ProgramContext, ProgramError
-from .client import ChatCompletions, GatewayError
+from .client import ChatCompletions, GatewayError, reasoning_param
 from .prompts import PROGRAM_PROMPT
 
 # The answer is long and the model reasons at length before it: allow minutes.
@@ -30,9 +30,10 @@ class LlmProgramWriter:
             {"role": "system", "content": PROGRAM_PROMPT},
             {"role": "user", "content": _dump(asdict(context))},
         ]
-        options: dict[str, Any] = {"max_tokens": MAX_TOKENS}
-        if self.effort is not None:
-            options["reasoning"] = {"effort": self.effort}
+        options: dict[str, Any] = {
+            "max_tokens": MAX_TOKENS,
+            "reasoning": reasoning_param(self.effort),
+        }
         try:
             choice = await self.completions.create(messages, **options)
         except GatewayError as error:

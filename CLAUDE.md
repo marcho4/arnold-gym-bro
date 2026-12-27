@@ -35,22 +35,17 @@ The code is layered, and dependencies point inward: `domain` (pure rules) ← `a
 
 ### Life of a message
 
-1. **aiogram:** `UserLock` (per-user ordering), then the private-chat filter and `AccessMiddleware` (whitelist), then `ChatHandlers`. Voice is converted OGG→WAV with ffmpeg and sent to the STT service. Polling uses `handle_as_tasks=False`, so Telegram gets the ack only after the handler finishes. A restart in the middle of a slow model call therefore re-delivers the update instead of losing it.
-2. **`ChatService.handle_text`:** checks `processed_updates` first (`_replay`). An update that was already handled rebuilds its answer from current data and is never applied twice.
-3. **Classify:** `JevClassifier` (`infrastructure/llm/jev.py`, TypeSafe Jev via `/api/alpha/decisions`) returns a `MessageIntent` with a `Certainty`. Confidence below 0.8 or any `RouterError` becomes LOW/UNCLEAR. Only the text and a small `RouteContext` leave the app on this path, never journal data.
+1. **aiogram:** `UserLock` (per-user ordering), then the private-chat filter and `AccessMiddleware` (whitelist with bounded 30s TTL cache invalidated on `/allow`/`/deny`), then `ChatHandlers`. `status.working` fires the `👀` reaction concurrently (guaranteeing ordering before `👌`). Voice is piped OGG→PCM16→WAV in memory with `ffmpeg` (zero temp files, hard 90s/byte cap) and sent to the local ONNX STT service (`stt/server.py`, tuned CPU threads + startup warmup, optional `STT_LOW_MEMORY=1`). Polling defaults to `handle_as_tasks=False` (`CONCURRENT_UPDATES=false`), so Telegram gets the ack only after the handler finishes.
+2. **`ChatService.handle_text`:** checks `processed_updates` and loads `ChatState` in a single merged `READ ONLY` transaction, runs `mentions_health(text)` before any model call, then checks pre-Jev deterministic fast-paths (`application/fastpath.py`: exact undo/repeat and unambiguous numeric sets on a focused `LoadKind.KG` exercise when `FAST_PATH_ENABLED=true`).
+3. **Classify:** `JevClassifier` (`infrastructure/llm/jev.py`, TypeSafe Jev via `/api/alpha/decisions`) returns a `MessageIntent` with a `Certainty`. Confidence below 0.8 or any `RouterError` becomes LOW/UNCLEAR. Only the text and a small `RouteContext` leave the app on this path, never journal data. Optional `SPECULATIVE_JOURNAL=true` overlaps Jev with fast `JOURNAL_ADD` interpretation.
 4. **Dispatch:** `IntentDispatcher` (`application/dispatch.py`) maps each intent to a strategy:
-   - journal intents and LOW/MIXED/UNCLEAR → the full interpreter (one strict JSON-Schema call, `infrastructure/llm/schemas.py` → `application/commands.py` via `convert()`)
-   - coach intents → straight to the coach
    - undo/cancel → deterministic, no LLM
-5. **`_execute`:** LLM calls run outside DB transactions. All writes for one update happen in a single unit of work (`_begin` → `lock_user` row lock → apply → save chat state → record the processed update):
-   - journal changes
-   - chat state
-   - events
-   - the processed-update record
-
-   `JournalService.apply` resolves every operation before it writes anything, so a message is applied whole or not at all.
+   - post-Jev deterministic fast-paths (`JOURNAL_SHOW_DAY`, `JOURNAL_SHOW_EXERCISE`, strict-whitelist `JOURNAL_REPEAT`) → 0 LLM calls
+   - journal & profile intents → slim intent-scoped prompt/schema/context on `FAST_INTERPRETER_MODEL` (or `INTENT_MODELS` override) via `LlmInterpreter`; LOW/MIXED/UNCLEAR/pending → full `INTERPRETER_MODEL`
+   - coach intents → straight to `CoachService` (intent-scoped DB data profile) + `LlmCoach` (`FAST_COACH_MODEL` / `COACH_MODEL` / `INTENT_MODELS`, intent-scoped tools, `parallel_tool_calls=True` via `asyncio.gather`, SSE streaming when `STREAM_COACH=true`)
+5. **`_execute`:** LLM calls run outside DB transactions. All writes for one update happen in a single unit of work (`_begin` → `lock_user` row lock → apply → save chat state → record the processed update). On `MIXED`, the saved card is delivered immediately via `on_early_view` before the coach runs. Stage timings emit safely via `application/telemetry.py` (`RequestTrace`, zero PII).
 6. **Coach:** `CoachService` plus `LlmCoach`. Function calling uses `query_workouts` (read-only, scoped by the app to the owner's `user_id`) and `update_profile`. Profile and the last messages persist in `trainer_states`.
-7. **Presentation:** `Outcome(views)` is rendered by `presentation/telegram/render.py`. `Messenger` keeps a single *live card* (`ChatState.live_message_id`): a new card replaces the old one, and buttons edit it in place. Button payloads are `CallbackData` classes in `callbacks.py` (Telegram limits them to 64 bytes).
+7. **Presentation:** `Outcome(views)` is rendered by `presentation/telegram/render.py`. `Messenger` keeps a single *live card* (`ChatState.live_message_id`): a new card replaces the old one (deleting the old card concurrently with `status.finish`), and buttons edit it in place. `CoachStream` (`presentation/telegram/streaming.py`) rate-limits live coach edits and cleans up partial messages on failure. Button payloads are `CallbackData` classes in `callbacks.py` (Telegram limits them to 64 bytes).
 
 ### Undo model
 

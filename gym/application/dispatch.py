@@ -1,10 +1,15 @@
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Protocol
 
+from .ports import StreamCallback
 from .routing import Certainty, Classification, MessageIntent
-from .views import CancelPending, Outcome, Undo, UserAction
+from .state import ChatState
+from .telemetry import RequestTrace
+from .views import CancelPending, Outcome, Undo, UserAction, View
+
+EarlyViewCallback = Callable[[View, bool], Awaitable[None]]
 
 JOURNAL_INTENTS: frozenset[MessageIntent] = frozenset({
     MessageIntent.JOURNAL_ADD,
@@ -46,6 +51,10 @@ class MessageTask:
     source: str = "text"
     transcript: str | None = None
     about_me: bool = False  # sent as «/profile <text>»
+    on_early_view: EarlyViewCallback | None = field(default=None, compare=False)
+    on_coach_chunk: StreamCallback | None = field(default=None, compare=False)
+    trace: RequestTrace | None = field(default=None, compare=False)
+    state: ChatState | None = field(default=None, compare=False)
 
 
 class TaskExecutor(Protocol):

@@ -71,7 +71,7 @@ async def test_corrections_are_plain_messages_without_an_edit_mode(bot):
 
 async def test_short_follow_up_goes_to_the_exercise_in_focus(bot):
     await bot.say("жим 60 на 12", said(op("add", "Жим", s(60, 12))))
-    card = card_of(await bot.say("ещё 70 на 8", said(op("add", None, s(70, 8)))))
+    card = card_of(await bot.say("ещё 70 на 8"))
     assert [(x.kg, x.reps) for x in card.entry.sets] == [(60, 12), (70, 8)]
     (entry,) = await bot.entries()
     assert entry.revision == 2
@@ -145,7 +145,7 @@ async def test_backdated_entries_keep_the_message_day_and_future_is_refused(bot)
                                  day=D2))
     assert card.date == D1 and card.today == D2
     assert card.notices == (f"Жим · {D1:%d.%m}: +1 подход",)
-    card = card_of(await bot.say("ещё 70 на 8", said(op("add", None, s(70, 8))), day=D2))
+    card = card_of(await bot.say("ещё 70 на 8", day=D2))
     assert card.date == D1 and len(card.entry.sets) == 2
     for _, properties in await bot.events("entry_saved"):
         assert properties["training_date"] == D1.isoformat()
@@ -323,10 +323,10 @@ async def test_spoken_undo_and_moving_sets_between_exercises(bot):
         op("delete", "Тяга"), op("add", "Гребля", s(45, 12), s(50, 10)),
     )))
     assert card.exercise == "Гребля" and set(await bot.exercises()) == {"Гребля"}
-    card = card_of(await bot.say("отмени", said(op("undo"))))
+    card = card_of(await bot.say("отмени"))
     assert card.notices[0].startswith("Отменено добавление в «Гребля»")
     assert set(await bot.exercises()) == set()
-    await bot.say("отмени", said(op("undo")))
+    await bot.say("отмени")
     assert set(await bot.exercises()) == {"Тяга"}
 
 

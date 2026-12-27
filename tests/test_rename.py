@@ -99,7 +99,7 @@ async def test_a_hidden_namesake_is_revived_quietly(bot):
     card = card_of(await bot.say("переименуй", said(rename(None, "гребля"))))
     assert card.exercise == "Гребля" and card.notices == ("Переименовано: «Тяга» → «Гребля»",)
     assert await journal(bot) == [("Гребля", D1, ((45, 12),))]
-    card_of(await bot.say("отмени", said(op("undo"))))
+    card_of(await bot.say("отмени"))
     assert await journal(bot) == [("Тяга", D1, ((45, 12),))]
 
 
@@ -116,7 +116,7 @@ async def test_rename_undo_waits_until_later_changes_are_undone(bot):
     first = card_of(await bot.press(Undo()))
     assert first.notices[0].startswith("Отменено добавление в «Тяга блока»")
     assert first.undo_rename == rename_id
-    second = card_of(await bot.say("отмени", said(op("undo"))))
+    second = card_of(await bot.say("отмени"))
     assert second.notices == ("Отменено переименование: снова «Тяга»",)
     assert set(await bot.exercises()) == {"Тяга"}
 

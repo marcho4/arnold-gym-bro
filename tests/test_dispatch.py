@@ -395,12 +395,12 @@ async def test_classifier_error_falls_back_to_interpreter(caplog):
 async def test_journal_intent_invokes_interpreter():
     class _RecordingInterpreter:
         def __init__(self) -> None:
-            self.calls: list[str] = []
+            self.calls: list[tuple[str, MessageIntent | None]] = []
 
-        async def interpret(self, text, context):
-            self.calls.append(text)
+        async def interpret(self, text, context, *, intent=None):
+            self.calls.append((text, intent))
             return Interpretation(
-                operations=(Operation(Action.DAY, date=date(2026, 12, 13)),)
+                operations=(Operation(Action.DAY, date=date(2026, 12, 8)),)
             )
 
     class _JournalClassifier:
@@ -410,7 +410,20 @@ async def test_journal_intent_invokes_interpreter():
     interpreter = _RecordingInterpreter()
     chat = _memory_chat_service(interpreter, "unused", _JournalClassifier())
 
-    outcome = await chat.handle_text(703, 42, "покажи сегодняшнюю тренировку", date(2026, 12, 13))
+    # Deterministic phrasing resolves post-Jev in 0 interpreter calls.
+    fast_outcome = await chat.handle_text(
+        703, 42, "покажи сегодняшнюю тренировку", date(2026, 12, 13)
+    )
+    assert interpreter.calls == []
+    assert isinstance(fast_outcome.views[0], CardView)
+    assert fast_outcome.views[0].date == date(2026, 12, 13)
 
-    assert interpreter.calls == ["покажи сегодняшнюю тренировку"]
-    assert isinstance(outcome.views[0], CardView)
+    # Relative weekday phrasing requires the LLM interpreter and receives the intent hint.
+    llm_outcome = await chat.handle_text(
+        704, 42, "тренировка в прошлый вторник", date(2026, 12, 13)
+    )
+    assert interpreter.calls == [
+        ("тренировка в прошлый вторник", MessageIntent.JOURNAL_SHOW_DAY)
+    ]
+    assert isinstance(llm_outcome.views[0], CardView)
+    assert llm_outcome.views[0].date == date(2026, 12, 8)

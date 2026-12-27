@@ -1,9 +1,15 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+import json
+import logging
+import time
 from typing import Any
 
 import httpx
+
+log = logging.getLogger(__name__)
 
 HTTP_TIMEOUT = httpx.Timeout(connect=10, read=60, write=30, pool=10)
 MAX_RETRY_DELAY = 2.0
@@ -29,6 +35,46 @@ def retry_delay(value: str | None) -> float:
     return max(0.0, min(seconds, MAX_RETRY_DELAY))
 
 
+def reasoning_param(effort: str | None) -> dict[str, Any] | None:
+    """Convert a reasoning effort setting into the gateway request payload."""
+    if effort is None:
+        return None
+    cleaned = effort.strip()
+    if not cleaned:
+        return None
+    if cleaned.lower() == "disable":
+        return {"enabled": False}
+    return {"effort": cleaned}
+
+
+def _extract_usage(usage: Any) -> tuple[Any, Any, Any, Any]:
+    if not isinstance(usage, dict):
+        return None, None, None, None
+    prompt_tokens = usage.get("prompt_tokens")
+    if prompt_tokens is None:
+        prompt_tokens = usage.get("input_tokens")
+    completion_tokens = usage.get("completion_tokens")
+    if completion_tokens is None:
+        completion_tokens = usage.get("output_tokens")
+    prompt_details = usage.get("prompt_tokens_details")
+    cached_tokens = (
+        prompt_details.get("cached_tokens") if isinstance(prompt_details, dict) else None
+    )
+    if cached_tokens is None:
+        cached_tokens = usage.get("prompt_cache_hit_tokens")
+    completion_details = usage.get("completion_tokens_details")
+    reasoning_tokens = (
+        completion_details.get("reasoning_tokens")
+        if isinstance(completion_details, dict)
+        else None
+    )
+    return prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens
+
+
+def _auth_headers(api_key: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {api_key}"} if api_key else {}
+
+
 async def post(
     client: httpx.AsyncClient,
     url: str,
@@ -42,7 +88,7 @@ async def post(
         try:
             response = await client.post(
                 url,
-                headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+                headers=_auth_headers(api_key),
                 timeout=timeout,
                 **kwargs,
             )
@@ -72,24 +118,210 @@ class ChatCompletions:
         api_key: str,
         model: str,
         timeout: httpx.Timeout = HTTP_TIMEOUT,
+        reasoning_effort: str | None = None,
     ):
         self.client, self.url = client, base_url.rstrip("/") + "/chat/completions"
         self.api_key, self.model, self.timeout = api_key, model, timeout
+        self.reasoning_effort = reasoning_effort
+
+    def _build_body(
+        self, messages: list[dict[str, Any]], *, stream: bool, options: dict[str, Any]
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"model": self.model, "stream": stream, "messages": messages}
+        default_reasoning = reasoning_param(self.reasoning_effort)
+        if default_reasoning is not None:
+            body["reasoning"] = default_reasoning
+        body.update(options)
+        if "reasoning" in options and options["reasoning"] is None:
+            body.pop("reasoning", None)
+        return body
+
+    def _log_call(self, started: float, usage: Any, *, stream: bool) -> None:
+        ms = round((time.perf_counter() - started) * 1000)
+        prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens = _extract_usage(usage)
+        log.info(
+            "llm_call model=%s ms=%d prompt_tokens=%s completion_tokens=%s "
+            "cached_tokens=%s reasoning_tokens=%s stream=%s",
+            self.model,
+            ms,
+            prompt_tokens,
+            completion_tokens,
+            cached_tokens,
+            reasoning_tokens,
+            stream,
+        )
 
     async def create(self, messages: list[dict[str, Any]], **options: Any) -> dict[str, Any]:
         """The first choice of a completion; refusals and provider errors raise."""
+        started = time.perf_counter()
         response = await post(
             self.client,
             self.url,
             self.api_key,
             timeout=self.timeout,
-            json={"model": self.model, "stream": False, "messages": messages, **options},
+            json=self._build_body(messages, stream=False, options=options),
         )
         try:
-            choice = response.json()["choices"][0]
+            body = response.json()
+            choice = body["choices"][0]
             message = choice["message"]
             if not isinstance(message, dict) or choice.get("error") or message.get("refusal"):
                 raise ValueError("refused or failed generation")
-            return choice
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise GatewayError("gateway returned an unusable completion") from exc
+        self._log_call(started, body.get("usage") if isinstance(body, dict) else None, stream=False)
+        return choice
+
+    async def create_stream(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        on_text_delta: Callable[[str], Awaitable[None]] | None = None,
+        **options: Any,
+    ) -> dict[str, Any]:
+        """Stream a completion over SSE, returning the same choice shape as ``create``."""
+        started = time.perf_counter()
+        payload = self._build_body(messages, stream=True, options=options)
+        headers = _auth_headers(self.api_key)
+
+        for attempt in range(2):
+            yielded = False
+            saw_choice = False
+            saw_content = False
+            text_parts: list[str] = []
+            tool_calls_by_index: dict[int, dict[str, Any]] = {}
+            finish_reason: str | None = None
+            usage: Any = None
+            retry_wait: float | None = None
+
+            try:
+                async with self.client.stream(
+                    "POST",
+                    self.url,
+                    headers=headers,
+                    timeout=self.timeout,
+                    json=payload,
+                ) as response:
+                    if attempt == 0 and (
+                        response.status_code == 429 or 500 <= response.status_code <= 599
+                    ):
+                        retry_wait = retry_delay(response.headers.get("Retry-After"))
+                    elif not response.is_success:
+                        raise GatewayError(f"gateway HTTP {response.status_code}")
+                    else:
+                        async for line in response.aiter_lines():
+                            if not line or line.startswith(":"):
+                                continue
+                            if not line.startswith("data:"):
+                                continue
+                            data = line[5:].strip()
+                            if not data:
+                                continue
+                            if data == "[DONE]":
+                                break
+                            try:
+                                chunk = json.loads(data)
+                                if not isinstance(chunk, dict) or chunk.get("error"):
+                                    raise ValueError("stream error chunk")
+                                chunk_usage = chunk.get("usage")
+                                if isinstance(chunk_usage, dict):
+                                    usage = chunk_usage
+                                choices = chunk.get("choices")
+                                text_piece: str | None = None
+                                if choices is not None:
+                                    if not isinstance(choices, list):
+                                        raise ValueError("invalid choices")
+                                    if choices:
+                                        choice = choices[0]
+                                        if not isinstance(choice, dict) or choice.get("error"):
+                                            raise ValueError("stream choice error")
+                                        saw_choice = True
+                                        fr = choice.get("finish_reason")
+                                        if fr is not None:
+                                            finish_reason = fr
+                                        delta = choice.get("delta")
+                                        if delta is not None:
+                                            if not isinstance(delta, dict) or delta.get("refusal"):
+                                                raise ValueError("refused or invalid delta")
+                                            content_piece = delta.get("content")
+                                            if content_piece is not None:
+                                                if not isinstance(content_piece, str):
+                                                    raise ValueError("invalid delta content")
+                                                saw_content = True
+                                                if content_piece:
+                                                    text_piece = content_piece
+                                            delta_tools = delta.get("tool_calls")
+                                            if delta_tools is not None:
+                                                if not isinstance(delta_tools, list):
+                                                    raise ValueError("invalid delta tool_calls")
+                                                for tc in delta_tools:
+                                                    if not isinstance(tc, dict):
+                                                        raise ValueError("invalid tool_call chunk")
+                                                    idx = tc.get("index", 0)
+                                                    if not isinstance(idx, int) or isinstance(idx, bool):
+                                                        raise ValueError("invalid tool_call index")
+                                                    entry = tool_calls_by_index.setdefault(
+                                                        idx,
+                                                        {
+                                                            "id": "",
+                                                            "type": "function",
+                                                            "function": {"name": "", "arguments": ""},
+                                                        },
+                                                    )
+                                                    tc_id = tc.get("id")
+                                                    if isinstance(tc_id, str) and tc_id:
+                                                        entry["id"] = tc_id
+                                                    tc_type = tc.get("type")
+                                                    if isinstance(tc_type, str) and tc_type:
+                                                        entry["type"] = tc_type
+                                                    fn = tc.get("function")
+                                                    if fn is not None:
+                                                        if not isinstance(fn, dict):
+                                                            raise ValueError("invalid tool_call function")
+                                                        fn_name = fn.get("name")
+                                                        if isinstance(fn_name, str) and fn_name:
+                                                            entry["function"]["name"] += fn_name
+                                                        fn_args = fn.get("arguments")
+                                                        if isinstance(fn_args, str):
+                                                            entry["function"]["arguments"] += fn_args
+                            except (ValueError, KeyError, IndexError, TypeError) as exc:
+                                raise GatewayError(
+                                    "gateway returned an unusable completion"
+                                ) from exc
+
+                            yielded = True
+                            if text_piece is not None:
+                                text_parts.append(text_piece)
+                                if on_text_delta is not None:
+                                    await on_text_delta("".join(text_parts))
+            except (httpx.ConnectError, httpx.RemoteProtocolError) as exc:
+                if attempt == 0 and not yielded:
+                    await asyncio.sleep(0.25)
+                    continue
+                raise GatewayError("gateway request failed") from exc
+            except httpx.HTTPError as exc:
+                raise GatewayError("gateway request failed") from exc
+
+            if retry_wait is not None:
+                await asyncio.sleep(retry_wait)
+                continue
+
+            if not saw_choice:
+                raise GatewayError("gateway returned an unusable completion")
+
+            content: str | None
+            if text_parts:
+                content = "".join(text_parts)
+            elif saw_content and not tool_calls_by_index:
+                content = ""
+            else:
+                content = None
+            message: dict[str, Any] = {"content": content}
+            if tool_calls_by_index:
+                message["tool_calls"] = [
+                    tool_calls_by_index[idx] for idx in sorted(tool_calls_by_index)
+                ]
+            self._log_call(started, usage, stream=True)
+            return {"message": message, "finish_reason": finish_reason}
+
+        raise AssertionError("unreachable")
