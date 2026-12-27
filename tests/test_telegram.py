@@ -1,4 +1,5 @@
 import asyncio
+import io
 import itertools
 import logging
 import secrets
@@ -15,14 +16,17 @@ from aiogram.methods import (
     DeleteMessage,
     EditMessageText,
     GetFile,
+    SendChatAction,
     SendMessage,
+    SendPhoto,
     SetMyCommands,
 )
 from aiogram.types import Chat, ErrorEvent, File, Message, Update
+from PIL import Image
 
 import gym.app as app_module
 from gym.application.access import AccessService
-from gym.application.ports import CoachReply
+from gym.application.ports import CoachReply, HypeError
 from gym.application.views import (
     CardView,
     ChooseOption,
@@ -53,6 +57,7 @@ from gym.presentation.telegram.callbacks import (
     OptionData,
     RenameData,
     RepeatData,
+    ShareData,
     UndoData,
     UndoRenameData,
     decode,
@@ -67,6 +72,7 @@ from gym.presentation.telegram.handlers import (
 from gym.presentation.telegram.menu import ADMIN_COMMANDS, USER_COMMANDS, publish_commands
 from gym.presentation.telegram.messenger import Messenger, safe_error, split
 from gym.presentation.telegram.program import ProgramHandlers
+from gym.presentation.telegram.share import NOTHING, PREPARING
 from gym.presentation.telegram.render import (
     MAX_TEXT,
     card as render_card,
@@ -103,6 +109,12 @@ class Wire(BaseSession):
                 date=datetime.now(timezone.utc),
                 chat=Chat(id=method.chat_id, type="private"),
                 text=method.text,
+            )
+        if isinstance(method, SendPhoto):
+            return Message(
+                message_id=next(self.message_ids),
+                date=datetime.now(timezone.utc),
+                chat=Chat(id=method.chat_id, type="private"),
             )
         if isinstance(method, EditMessageText) and self.edit_error:
             raise TelegramBadRequest(method=method, message=self.edit_error)
@@ -316,7 +328,8 @@ async def test_yesterday_and_days_list_show_workouts_by_date(tg):
     assert "<b>Жим лёжа</b>\n60×12 · 70×10" in card.text and "💬 плечо" in card.text
     buttons = tg.buttons(card)
     assert set(buttons) == {
-        "↩️ Отменить", "Жим лёжа", "Тяга", "Сегодня →", "📅 Тренировки", "📋 Упражнения"
+        "↩️ Отменить", "Жим лёжа", "Тяга", "Сегодня →", "📸 Поделиться", "📅 Тренировки",
+        "📋 Упражнения",
     }, "the latest change was made on that day, so it can be undone from there"
 
     calls = await tg.send(data=buttons["Сегодня →"], message_id=5001)
@@ -686,3 +699,48 @@ async def test_app_run_allows_empty_admin_ids_and_requires_token_and_llm_key(mon
     assert shutdown_called is True
     assert disposed is True
     assert len(wire.of(SetMyCommands)) == 1
+
+
+async def test_share_button_sends_a_story_photo_and_leaves_the_card_alone(tg):
+    tg.now -= timedelta(days=7)
+    tg.expect(said(op("add", "Жим лёжа", s(75, 8)), op("add", "Тяга", s(50, 10))))
+    await tg.send("жим 75 на 8, тяга 50 на 10")
+    tg.now += timedelta(days=7)
+    tg.expect(said(op("add", "Жим лёжа", s(40, 12, is_warmup=True), s(80, 8)),
+                   op("add", "Тяга", s(50, 10))))
+    await tg.send("жим разминка 40 на 12, потом 80 на 8, тяга 50 на 10")
+
+    await tg.send("/today")
+    buttons = tg.buttons(tg.wire.sent()[-1])
+    assert buttons["📸 Поделиться"] == ShareData(day=20260310).pack()
+    assert len(buttons["📸 Поделиться"].encode()) <= 64
+
+    tg.app.hype.phrases.append("Жим 80. Гриф уже боится")
+    calls = await tg.send(data=buttons["📸 Поделиться"], message_id=5001)
+    (answer,) = [c for c in calls if isinstance(c, AnswerCallbackQuery)]
+    assert answer.text == PREPARING
+    assert any(isinstance(c, SendChatAction) and c.action == "upload_photo" for c in calls)
+    (photo,) = [c for c in calls if isinstance(c, SendPhoto)]
+    assert photo.chat_id == tg.owner and photo.caption is None
+    picture = Image.open(io.BytesIO(photo.photo.data))
+    assert picture.size == (1080, 1920) and photo.photo.filename == "arnold-2026-03-10.jpg"
+    assert not [c for c in calls if isinstance(c, (EditMessageText, DeleteMessage, SendMessage))], (
+        "the picture is not the live card: the card it was asked from stays as it is"
+    )
+    (context,) = tg.app.hype.calls
+    assert context.training_number == 2
+    assert context.totals == {"exercises": 2, "working_sets": 2, "repetitions": 18}
+    assert [(r["exercise"], r["kind"], r["kg"], r["previous_kg"]) for r in context.records] == [
+        ("Жим лёжа", "weight", 80, 75)
+    ], "the warmup is not a record and an equal pull is not one either"
+    assert str(tg.owner) not in repr(context)
+
+    tg.app.hype.phrases.append(HypeError("down"))
+    calls = await tg.send(data=buttons["📸 Поделиться"], message_id=5001)
+    assert [c for c in calls if isinstance(c, SendPhoto)], "a template phrase replaces the model"
+
+    calls = await tg.send(data=ShareData(day=20260301).pack(), message_id=5001)
+    assert not [c for c in calls if isinstance(c, SendPhoto)]
+    (nothing,) = [c for c in calls if isinstance(c, SendMessage)]
+    assert nothing.text == NOTHING
+    assert len(tg.app.hype.calls) == 2, "an empty day never reaches the model"

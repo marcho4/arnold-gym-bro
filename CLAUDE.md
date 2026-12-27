@@ -22,7 +22,7 @@ docker rm -f gym-test-db; docker network rm gym-test-net
 
 The source is mounted read-only, so code edits don't require rebuilding `gym-test:local`. Only a change to `requirements.lock` or the `Dockerfile` does. To run a single test, swap the pytest arguments, e.g. `python -m pytest -q -p no:cacheprovider tests/test_chat.py -k undo`.
 
-- **Fast loop without Docker:** `.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_domain.py tests/test_dispatch.py tests/test_llm.py tests/test_jev.py tests/test_config.py`. These need no database. The speech tests in `test_llm.py` need `ffmpeg` on PATH. `test_chat`, `test_storage`, `test_telegram`, `test_program`, `test_rename`, and `test_pilot` need Postgres.
+- **Fast loop without Docker:** `.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_domain.py tests/test_dispatch.py tests/test_llm.py tests/test_jev.py tests/test_config.py tests/test_share.py`. These need no database. The speech tests in `test_llm.py` need `ffmpeg` on PATH. `test_chat`, `test_storage`, `test_telegram`, `test_program`, `test_rename`, and `test_pilot` need Postgres.
 - **Restart and recreate smoke test:** `sh tests/compose_smoke.sh`. It uses its own compose project, its own image tag (`gym-compose-smoke:local`), and `--env-file /dev/null`, so it's safe to run next to prod.
 - **Live classifier eval** (opt-in; reads `.env` and calls the real API; needs at least 95% accuracy): `RUN_JEV_EVAL=1 python -m pytest tests/test_jev_golden.py`.
 - **Deploy:** `docker compose up --build -d`. The `migrate` service runs `alembic upgrade head` before `bot` starts. Check with `docker compose logs bot`.
