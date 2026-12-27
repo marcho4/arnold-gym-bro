@@ -233,13 +233,15 @@ async def test_coach_answer_is_remembered_and_shapes_the_next_message(bot):
     bot.coach.replies.append(CoachReply("План на 3 дня: …", {"goal": "масса", "age": 30}))
     outcome = await bot.say("составь программу, мне 30, цель — масса", said(coach=True))
     (answer,) = outcome.views
-    assert isinstance(answer, MessageView) and not answer.live and answer.text == "План на 3 дня: …"
+    assert isinstance(answer, MessageView) and not answer.live and answer.text == (
+        "План на 3 дня: …\n\n✅ В профиль: Возраст: 30 лет; Цель: масса. Открыть: /profile"
+    )
     assert not outcome.saved
     _, context, _ = bot.coach.calls[-1]
     assert context.history[0]["exercise"] == "Жим" and context.metrics["totals"]["sets"] == 1
     async with bot.uow(read_only=True) as unit:
         memory = await unit.coach.get(bot.owner)
-    assert memory.profile == {"goal": "масса", "age": 30}
+    assert memory.profile == {"goal": "масса", "age": 30, "age_on": D1.isoformat()}
     assert [t["role"] for t in memory.turns] == ["user", "assistant"]
     assert await bot.events("coach_answered")
 
@@ -350,11 +352,12 @@ async def test_exercise_list_history_pages_and_events(bot):
 
 
 async def test_day_overview_refresh_and_live_message_tracking(bot):
-    await bot.say("два", said(op("add", "Жим", s(60, 10)), op("add", "Тяга", s(45, 12))))
+    added = card_of(await bot.say("два", said(op("add", "Жим", s(60, 10)), op("add", "Тяга", s(45, 12)))))
+    assert added.exercise == "Тяга" and added.others == ()
     day = card_of(await bot.press(OpenDay()))
     assert day.exercise is None and [e.exercise for e in day.others] == ["Жим", "Тяга"]
     refreshed = card_of(await bot.press(Refresh()))
-    assert refreshed.warning == STALE_BUTTON and refreshed.exercise == "Тяга"
+    assert refreshed.warning == STALE_BUTTON and refreshed.exercise == "Тяга" and refreshed.others == ()
     assert await bot.chat.swap_live_message(bot.owner, 10) is None
     assert await bot.chat.swap_live_message(bot.owner, 11) == 10
     assert await bot.chat.swap_live_message(bot.owner, 11) is None

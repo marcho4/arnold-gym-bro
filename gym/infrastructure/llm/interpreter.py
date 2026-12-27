@@ -13,10 +13,11 @@ from ...application.commands import (
     SetSpec,
 )
 from ...application.ports import InterpreterError
+from ...domain.profile import ProfilePatch
 from ...domain.workout import LoadKind, WorkoutSet
 from .client import ChatCompletions, GatewayError
 from .prompts import INTERPRETER_PROMPT
-from .schemas import InterpretationModel, strict_schema
+from .schemas import InterpretationModel, ProfileFacts, ProfileModel, strict_schema
 
 WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
 SCHEMA = strict_schema(InterpretationModel)
@@ -76,11 +77,38 @@ def serialize(context: InterpretContext) -> dict[str, Any]:
         }
     if context.coach_reply:
         data["coach_reply"] = context.coach_reply
+    if context.profile:
+        data["profile"] = {**context.profile}
+        if notes := context.profile.get("notes"):
+            data["profile"]["notes"] = [{"n": n, **note} for n, note in enumerate(notes, 1)]
+    if context.profile_open:
+        data["profile_open"] = True
     return data
 
 
 def _clean(value: str | None) -> str | None:
     return value.strip() or None if isinstance(value, str) else None
+
+
+def stated(facts: ProfileFacts) -> dict[str, Any]:
+    """The facts that were really stated: no nulls and no blank strings."""
+    values = facts.model_dump(include=set(ProfileFacts.model_fields), exclude_none=True)
+    return {key: v for key, v in values.items() if not isinstance(v, str) or v.strip()}
+
+
+def _profile(model: ProfileModel | None) -> ProfilePatch | None:
+    """Models may send an object full of nulls instead of null: that is no patch either."""
+    if model is None:
+        return None
+    patch = ProfilePatch(
+        set=stated(model),
+        clear=tuple(key for key in model.clear if key != "all"),
+        add_notes=tuple(note for note in map(_clean, model.add_notes) if note),
+        forget_notes=tuple(model.remove_notes),
+        clear_all="all" in model.clear,
+        show=model.show,
+    )
+    return patch if patch.changes or patch.show else None
 
 
 def convert(parsed: InterpretationModel) -> Interpretation:
@@ -108,13 +136,14 @@ def convert(parsed: InterpretationModel) -> Interpretation:
             ),
             session_note=_clean(op.session_note),
             plan=_clean(op.plan),
+            new_name=_clean(op.new_name),
         ))
     question = _clean(parsed.question)
     if question:
         # An unsure model saves nothing: the question comes first.
         options = tuple(o for o in (_clean(option) for option in parsed.options) if o)
         return Interpretation((), parsed.coach, question, options[:MAX_OPTIONS])
-    return Interpretation(tuple(operations), parsed.coach)
+    return Interpretation(tuple(operations), parsed.coach, profile=_profile(parsed.profile))
 
 
 class LlmInterpreter:
@@ -134,7 +163,7 @@ class LlmInterpreter:
                 temperature=0,
                 response_format={
                     "type": "json_schema",
-                    "json_schema": {"name": "gym_message_v4", "strict": True, "schema": SCHEMA},
+                    "json_schema": {"name": "gym_message_v6", "strict": True, "schema": SCHEMA},
                 },
             )
             if choice.get("finish_reason") not in (None, "stop"):

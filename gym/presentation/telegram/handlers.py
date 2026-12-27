@@ -18,6 +18,7 @@ from ...application.views import (
     ListExercises,
     MessageView,
     OpenDay,
+    OpenProfile,
     Outcome,
     Undo,
     UserAction,
@@ -57,6 +58,7 @@ class ChatHandlers:
         router.message.register(self.on_yesterday, Command("yesterday", ignore_case=True))
         router.message.register(self.on_days, Command("days", "history", ignore_case=True))
         router.message.register(self.on_exercises, Command("exercises", ignore_case=True))
+        router.message.register(self.on_profile, Command("profile", ignore_case=True))
         router.message.register(self.on_undo, Command("undo", ignore_case=True))
         router.message.register(self.on_cancel, Command("cancel", ignore_case=True))
         router.message.register(self.on_unknown_command, F.text.startswith("/"))
@@ -99,6 +101,15 @@ class ChatHandlers:
     async def on_exercises(self, message: Message, bot: Bot, event_update: Update) -> None:
         await self._command(message, bot, event_update, ListExercises())
 
+    async def on_profile(
+        self, message: Message, bot: Bot, command: CommandObject, event_update: Update
+    ) -> None:
+        text = (command.args or "").strip()
+        if text:  # «/profile рост 180»
+            await self._text(message, bot, event_update, text, about_me=True)
+        else:
+            await self._command(message, bot, event_update, OpenProfile())
+
     async def on_undo(self, message: Message, bot: Bot, event_update: Update) -> None:
         await self._command(message, bot, event_update, Undo())
 
@@ -112,9 +123,15 @@ class ChatHandlers:
         await self._show(bot, message, Outcome((MessageView(UNSUPPORTED, live=True),)))
 
     async def on_text(self, message: Message, bot: Bot, event_update: Update) -> None:
+        await self._text(message, bot, event_update, message.text)
+
+    async def _text(
+        self, message: Message, bot: Bot, update: Update, text: str, *, about_me: bool = False
+    ) -> None:
         async with status.working(bot, message):
             outcome = await self.chat.handle_text(
-                event_update.update_id, message.from_user.id, message.text, self._day(message)
+                update.update_id, message.from_user.id, text, self._day(message),
+                about_me=about_me,
             )
         await self._show(bot, message, outcome)
         await status.finish(bot, message, outcome.saved)

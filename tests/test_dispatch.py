@@ -1,6 +1,6 @@
 import logging
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, timezone
 
 import pytest
 
@@ -11,6 +11,7 @@ from gym.application.dispatch import (
     COACH_INTENTS,
     FALLBACK_INTENTS,
     JOURNAL_INTENTS,
+    PROFILE_INTENTS,
     CoachIntentHandler,
     DirectActionHandler,
     FallbackInterpreterHandler,
@@ -78,7 +79,7 @@ def test_dispatcher_rejects_incomplete_mapping():
         IntentDispatcher(partial, fallback=fallback)
 
 
-@pytest.mark.parametrize("intent", sorted(JOURNAL_INTENTS, key=lambda i: i.value))
+@pytest.mark.parametrize("intent", sorted(JOURNAL_INTENTS | PROFILE_INTENTS, key=lambda i: i.value))
 async def test_journal_intents_dispatch_to_journal_handler(intent: MessageIntent):
     executor = FakeExecutor()
     dispatcher = build_default_dispatcher(executor)
@@ -205,6 +206,9 @@ class _MemoryJournalRepo:
     async def recent_revisions_with_entries(self, user_id, limit):
         return []
 
+    async def latest_rename(self, user_id):
+        return None
+
 
 class _MemoryChatRepo:
     def __init__(self, initial: ChatState | None = None) -> None:
@@ -247,10 +251,16 @@ class _MemoryUpdateLog:
         self.records[(update_id, user_id)] = dict(result)
 
 
+class _NoPrograms:
+    async def latest(self, user_id: int, status: str | None = None) -> None:
+        return None
+
+
 class _MemoryUoW:
     def __init__(self, journal, chat, coach, events, updates):
         self.journal, self.chat, self.coach = journal, chat, coach
         self.events, self.updates = events, updates
+        self.programs = _NoPrograms()
 
     async def lock_user(self, user_id: int) -> None:
         return None
@@ -284,7 +294,7 @@ def _memory_chat_service(interpreter, coach_reply, classifier, initial_state: Ch
         uow_factory,
         interpreter,
         JournalService(),
-        CoachService(uow_factory, _StubCoach()),
+        CoachService(uow_factory, _StubCoach(), timezone.utc),
         classifier,
     )
 

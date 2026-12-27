@@ -27,7 +27,7 @@ class EntryView:
 
 @dataclass(frozen=True)
 class CardView:
-    """A training day. With an exercise in focus it shows that exercise in full."""
+    """An exercise in focus, or a full training day when ``exercise`` is None."""
 
     date: date
     today: date
@@ -35,10 +35,12 @@ class CardView:
     exercise: str | None = None
     entry: EntryView | None = None          # the focus exercise on ``date``
     previous: EntryView | None = None       # its last earlier session
-    others: tuple[EntryView, ...] = ()      # the rest of the day
+    others: tuple[EntryView, ...] = ()      # all entries on ``date`` (for the day card)
     notices: tuple[str, ...] = ()           # what just happened
     warning: str | None = None              # why something was not done
     undo_revision: int | None = None
+    undo_rename: int | None = None          # the latest change is this exercise rename
+    undo_profile: str | None = None         # the same message also changed the profile
     can_repeat: bool = False
     transcript: str | None = None
     earlier: date | None = None             # the training day before ``date``
@@ -131,16 +133,46 @@ class ProgramView:
     live: bool = True
 
 
+@dataclass(frozen=True)
+class ProfileItem:
+    key: str
+    label: str
+    value: str | None                  # None: not filled
+    stated_on: date | None = None      # for facts that go stale
+
+
+@dataclass(frozen=True)
+class ProfileNote:
+    id: str
+    text: str
+    date: date
+
+
+@dataclass(frozen=True)
+class ProfileView:
+    """Everything the bot knows about the person; the models get exactly the same."""
+
+    today: date
+    items: tuple[ProfileItem, ...]     # every field, filled or not
+    notes: tuple[ProfileNote, ...] = ()
+    notices: tuple[str, ...] = ()
+    warning: str | None = None
+    undo_id: str | None = None
+    clearing: bool = False             # choosing what to delete
+    transcript: str | None = None
+    live: bool = True
+
+
 View = (
     CardView | ExercisesView | HistoryView | DaysView | QuestionView | MessageView | HelpView
-    | ProgramView
+    | ProgramView | ProfileView
 )
 
 
 @dataclass(frozen=True)
 class Outcome:
     views: tuple[View, ...]
-    saved: bool = False  # the journal changed
+    saved: bool = False  # the journal or the profile changed
 
 
 # Things a user can do by pressing a button or a slash command.
@@ -149,12 +181,21 @@ class Outcome:
 @dataclass(frozen=True)
 class Undo:
     revision_id: int | None = None  # None: the latest change that can still be undone
+    rename_id: int | None = None    # an exercise rename instead of an entry revision
+    profile_id: str | None = None   # a change of the profile
 
 
 @dataclass(frozen=True)
 class OpenExercise:
     exercise_id: int
     date: "date | None" = None
+
+
+@dataclass(frozen=True)
+class RenameExercise:
+    """Ask for a new name of the exercise; the answer renames it."""
+
+    exercise_id: int
 
 
 @dataclass(frozen=True)
@@ -199,9 +240,22 @@ class Refresh:
     """An unknown or outdated button: show the current state."""
 
 
+@dataclass(frozen=True)
+class OpenProfile:
+    clearing: bool = False
+
+
+@dataclass(frozen=True)
+class ForgetProfile:
+    """Delete one field, one note, or everything when both are None."""
+
+    key: str | None = None
+    note_id: str | None = None
+
+
 UserAction = (
     Undo | OpenExercise | RepeatLast | OpenHistory | ListExercises | ListDays | ChooseOption
-    | CancelPending | OpenDay | Refresh
+    | CancelPending | OpenDay | Refresh | RenameExercise | OpenProfile | ForgetProfile
 )
 
 

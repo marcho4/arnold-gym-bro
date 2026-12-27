@@ -37,6 +37,7 @@ from gym.application.views import (
     OpenHistory,
     ProgramView,
     Refresh,
+    RenameExercise,
     RepeatLast,
     Undo,
 )
@@ -50,8 +51,10 @@ from gym.presentation.telegram.callbacks import (
     ExerciseData,
     HistoryData,
     OptionData,
+    RenameData,
     RepeatData,
     UndoData,
+    UndoRenameData,
     decode,
 )
 from gym.presentation.telegram.handlers import (
@@ -135,6 +138,7 @@ class Telegram:
             chat=self.app.chat,
             access=self.access,
             programs=self.app.programs,
+            shares=self.app.shares,
             speech=HttpSpeechToText(self.http, "http://stt/v1", "", "m"),
             zone=ZoneInfo("Europe/Moscow"),
             clock=lambda: self.now,
@@ -198,7 +202,9 @@ async def test_a_message_gets_seen_typing_saved_and_one_card(tg):
     assert "✅ Жим лёжа: +2 подхода" in card.text
     assert "<b>Жим лёжа</b>" in card.text and "1. 40 кг × 12 · разминка" in card.text
     assert "2. 70 кг × 10 · тяжело" in card.text and "Сегодня" in card.text
-    assert set(tg.buttons(card)) == {"↩️ Отменить", "📖 История", "📅 День", "📋 Упражнения"}
+    assert set(tg.buttons(card)) == {
+        "↩️ Отменить", "📖 История", "✏️ Название", "📅 День", "📋 Упражнения",
+    }
 
     await tg.send("/today")
     assert "<b>Жим лёжа</b>\n40×12 · 70×10" in tg.wire.sent()[-1].text
@@ -210,6 +216,16 @@ async def test_a_message_gets_seen_typing_saved_and_one_card(tg):
     (deleted,) = [c for c in calls if isinstance(c, DeleteMessage)]
     assert deleted.message_id == 5001, "the previous card is removed from the chat"
     assert "3. 70 кг × 8" in second.text
+
+    tg.expect(said(op("add", "Тяга", s(50, 12))))
+    calls = await tg.send("тяга 50 на 12")
+    (third,) = [c for c in calls if isinstance(c, SendMessage)]
+    assert "🏋️ <b>Тяга</b>" in third.text and "1. 50 кг × 12" in third.text
+    assert "Ещё в этот день" not in third.text and "Жим лёжа" not in third.text
+
+    await tg.send("/today")
+    today_text = tg.wire.sent()[-1].text
+    assert "<b>Жим лёжа</b>" in today_text and "<b>Тяга</b>" in today_text
 
 
 async def test_buttons_edit_their_message_and_fall_back_to_a_new_card(tg):
@@ -385,6 +401,19 @@ async def test_command_menu_is_published_for_users_and_admins():
     assert [c.command for c in USER_COMMANDS][:3] == ["today", "yesterday", "days"]
 
 
+def test_exercise_card_hides_other_exercises_of_the_day():
+    today = date(2026, 3, 10)
+    bench = EntryView(exercise_id=1, exercise="Жим лёжа", date=today, sets=(WorkoutSet(reps=12, kg=60),))
+    row = EntryView(exercise_id=2, exercise="Тяга", date=today, sets=(WorkoutSet(reps=10, kg=50),))
+    rendered = render_card(CardView(
+        date=today, today=today, exercise_id=2, exercise="Тяга", entry=row, others=(bench,),
+    ))
+    assert "🏋️ <b>Тяга</b>" in rendered.text and "1. 50 кг × 10" in rendered.text
+    assert "Ещё в этот день" not in rendered.text and "Жим лёжа" not in rendered.text
+    full_day = render_card(CardView(date=today, today=today, others=(bench, row)))
+    assert "<b>Жим лёжа</b>" in full_day.text and "<b>Тяга</b>" in full_day.text
+
+
 def test_formatting_helpers():
     assert set_line(1, WorkoutSet(reps=12, kg=22.5)) == "1. 22,5 кг × 12"
     assert set_line(1, WorkoutSet(reps=12, kg=40, is_warmup=True)) == "1. 40 кг × 12 · разминка"
@@ -424,6 +453,8 @@ def test_callback_payloads_round_trip_and_stay_small():
         (DayData(day=20260309).pack(), OpenDay(date(2026, 3, 9))),
         (DayData().pack(), OpenDay(None)),
         (DaysData(off=7).pack(), ListDays(7)),
+        (RenameData(ex=7).pack(), RenameExercise(7)),
+        (UndoRenameData(id=123456789).pack(), Undo(rename_id=123456789)),
     ]:
         assert decode(data) == action and len(data.encode()) <= 64
     for legacy in ["g:20260105:v:1:1", "", None, "x:abc", "u:1:2:3"]:
@@ -444,7 +475,14 @@ def test_fit_preserves_markup_and_unescapes_html_entities_on_long_views():
     assert len(rendered_card.text) <= MAX_TEXT
     assert rendered_card.markup is not None
     card_buttons = {b.text for row in rendered_card.markup.inline_keyboard for b in row}
-    assert {"↩️ Отменить", "📖 История", "📅 День", "📋 Упражнения"} <= card_buttons
+    assert {"↩️ Отменить", "📖 История", "✏️ Название", "📅 День", "📋 Упражнения"} <= card_buttons
+    rename = next(b for row in rendered_card.markup.inline_keyboard for b in row
+                  if b.text == "✏️ Название")
+    assert rename.callback_data == RenameData(ex=1).pack()
+    renamed = render_card(CardView(date=today, today=today, exercise_id=1, exercise="Жим",
+                                   undo_revision=7, undo_rename=3))
+    undo = renamed.markup.inline_keyboard[0][0]
+    assert undo.text == "↩️ Отменить" and undo.callback_data == UndoRenameData(id=3).pack()
     assert tricky in rendered_card.text
     assert 'тяжело & "норма" <ok>' in rendered_card.text
     for entity in ("&amp;", "&lt;", "&gt;", "&quot;"):

@@ -1,9 +1,11 @@
 from collections.abc import Iterable
+from difflib import SequenceMatcher
 from typing import TypeVar
 
 from .errors import DomainError
 
 MAX_NAME = 200
+SIMILAR = 0.5  # SequenceMatcher ratio for «looks like the same name»
 # Words that point at an exercise without naming it: «тот же тренажёр».
 FILLER = frozenset({"тот", "этот", "же", "самый", "тренажёр", "тренажер", "упражнение"})
 
@@ -25,7 +27,8 @@ def clean_name(name: str) -> str:
     return cleaned[0].upper() + cleaned[1:]
 
 
-def _fold(name: str) -> str:
+def fold_name(name: str) -> str:
+    """The key two names share when they differ only by case, spaces or «ё»."""
     return normalize_name(name).replace("ё", "е")
 
 
@@ -53,9 +56,9 @@ def find_candidates(query: str, items: Iterable[T], name_of=lambda item: item.na
     for item in items:
         if normalize_name(name_of(item)) == exact:
             return [item]
-    normal = _fold(query)
+    normal = fold_name(query)
     for item in items:
-        if _fold(name_of(item)) == normal:
+        if fold_name(name_of(item)) == normal:
             return [item]
     raw_words = normal.split()
     words = [word for word in raw_words if word not in FILLER]
@@ -63,7 +66,24 @@ def find_candidates(query: str, items: Iterable[T], name_of=lambda item: item.na
         return []
     found = []
     for item in items:
-        name_words = [own for own in _fold(name_of(item)).split() if len(own) >= 3]
+        name_words = [own for own in fold_name(name_of(item)).split() if len(own) >= 3]
         if all(any(_same_stem(word, own) for own in name_words) for word in words):
             found.append(item)
     return found
+
+
+def similar(name: str, items: Iterable[T], limit: int, name_of=lambda item: item.name) -> list[T]:
+    """Up to ``limit`` items whose names look like ``name``, then the most recent ones.
+
+    ``items`` are expected newest first; that order breaks ties and fills the rest.
+    """
+    items = list(items)
+    target = fold_name(name)
+    scored = [
+        (SequenceMatcher(None, target, fold_name(name_of(item))).ratio(), -index, item)
+        for index, item in enumerate(items)
+    ]
+    close = [item for ratio, _, item in sorted(scored, key=lambda x: x[:2], reverse=True)
+             if ratio >= SIMILAR]
+    rest = [item for item in items if not any(item is chosen for chosen in close)]
+    return [*close, *rest][:limit]

@@ -90,6 +90,31 @@ class RevisionRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class ExerciseRenameRow(Base):
+    """An exercise rename or merge, kept so one undo can take it back whole."""
+
+    __tablename__ = "exercise_renames"
+    __table_args__ = (
+        Index(
+            "ix_exercise_renames_active_user_id",
+            "user_id",
+            desc("id"),
+            postgresql_where=text("undone_at IS NULL"),
+        ),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    station_id: Mapped[int] = mapped_column(ForeignKey("stations.id"))
+    target_station_id: Mapped[int | None] = mapped_column(ForeignKey("stations.id"))
+    old_name: Mapped[str] = mapped_column(String(200))
+    new_name: Mapped[str] = mapped_column(String(200))
+    moved_entry_ids: Mapped[list[int]] = mapped_column(JSONB, default=list)
+    merge_revision_ids: Mapped[list[int]] = mapped_column(JSONB, default=list)
+    last_revision_id: Mapped[int] = mapped_column(BigInteger, default=0)
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class ChatStateRow(Base):
     __tablename__ = "chat_states"
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
@@ -120,6 +145,9 @@ class CoachMemoryRow(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
     profile: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     turns: Mapped[list[dict[str, str]]] = mapped_column(JSONB, default=list)
+    profile_undo: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
     version: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

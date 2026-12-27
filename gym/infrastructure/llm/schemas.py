@@ -23,12 +23,60 @@ class SetModel(_Model):
 
 
 class OperationModel(_Model):
-    action: Literal["add", "update", "delete", "repeat", "show", "day", "undo"]
+    action: Literal["add", "update", "delete", "repeat", "show", "day", "undo", "rename"]
     exercise: str | None
     date: str | None = Field(description="YYYY-MM-DD; null = today or the focus date")
     sets: list[SetModel]
     session_note: str | None
     plan: str | None
+    new_name: str | None = Field(
+        default=None, description="rename only: the new exercise name; else null"
+    )
+
+
+class ProfileFacts(_Model):
+    """Facts the user stated explicitly; null keeps the stored value.
+
+    Bounds are checked by the domain, so a slip is explained instead of failing the message.
+    """
+
+    goal: str | None
+    age: int | None = Field(description="full years, as stated")
+    birth_year: int | None = Field(
+        default=None, description="year of birth when stated instead of the age; never the date"
+    )
+    height_cm: float | None
+    weight_kg: float | None = Field(description="current body weight, never a barbell")
+    sex: Literal["мужской", "женский"] | None
+    experience: str | None
+    days_per_week: int | None
+    session_minutes: int | None
+    equipment: str | None
+    limitations: str | None
+    diet_preferences: str | None
+    activity_level: str | None
+
+
+class ProfileArgs(ProfileFacts):
+    """The coach's update_profile tool."""
+
+    note: str | None = Field(
+        default=None, description="a fact the user asked to remember that fits no other field"
+    )
+
+
+ClearName = Literal[
+    "goal", "age", "height_cm", "weight_kg", "sex", "experience", "days_per_week",
+    "session_minutes", "equipment", "limitations", "diet_preferences", "activity_level",
+    "notes", "all",
+]
+
+
+class ProfileModel(ProfileFacts):
+    show: bool = Field(description="true when the user asks to see what is saved about them")
+    add_notes: list[str]
+    remove_notes: list[int] = Field(description="numbers n of the notes to delete")
+    clear: list[ClearName]
 
 
 class InterpretationModel(_Model):
@@ -36,6 +84,9 @@ class InterpretationModel(_Model):
     coach: bool
     question: str | None
     options: list[str]
+    profile: ProfileModel | None = Field(
+        default=None, description="facts about the user themselves; null when there are none"
+    )
 
 
 class HistoryQueryArgs(_Model):
@@ -43,23 +94,6 @@ class HistoryQueryArgs(_Model):
     end_date: date
     exercise: str | None = Field(max_length=200, description="exact exercise name or null")
     offset: int = Field(ge=0, le=10000)
-
-
-class ProfileArgs(_Model):
-    """Only facts the user stated explicitly; null keeps the stored value."""
-
-    goal: str | None = Field(max_length=1000)
-    age: int | None = Field(ge=1, le=120)
-    height_cm: float | None = Field(gt=0, le=300, allow_inf_nan=False)
-    weight_kg: float | None = Field(gt=0, le=700, allow_inf_nan=False)
-    sex: str | None = Field(max_length=100)
-    experience: str | None = Field(max_length=1000)
-    days_per_week: int | None = Field(ge=1, le=7)
-    session_minutes: int | None = Field(ge=1, le=600)
-    equipment: str | None = Field(max_length=2000)
-    limitations: str | None = Field(max_length=2000)
-    diet_preferences: str | None = Field(max_length=2000)
-    activity_level: str | None = Field(max_length=1000)
 
 
 def strict_schema(model: type[BaseModel]) -> dict[str, Any]:

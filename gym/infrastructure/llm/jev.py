@@ -147,6 +147,11 @@ CLASSIFY_QUESTION = Choice(
             "Показать всю тренировку за конкретный день без оценки и советов "
             "(«что я делал вчера», «покажи прошлую тренировку», «тренировка в понедельник»)."
         ),
+        MessageIntent.JOURNAL_RENAME: (
+            "Переименовать упражнение или исправить его название во всей истории "
+            "(«переименуй в жим лёжа», «назови упражнение тяга блока», "
+            "«название неправильное, должно быть жим лёжа»)."
+        ),
         MessageIntent.JOURNAL_UNDO: (
             "Отменить последнее сохранённое действие бота в целом — откатить то, что только что "
             "записали, изменили или удалили («отмени», «верни как было», «убери то что только что записал»)."
@@ -178,10 +183,13 @@ CLASSIFY_QUESTION = Choice(
             "«не выспался, идти ли в зал?», «нужна ли разгрузочная неделя?»)."
         ),
         MessageIntent.COACH_PROFILE: (
-            "Сообщение или обновление постоянного факта о себе для профиля тренера: вес тела, рост, "
-            "возраст, цель, опыт, доступное оборудование, график, хронические травмы, грыжи и "
-            "постоянные ограничения («я вешу 82», «моя цель — набрать массу», "
-            "«у меня грыжа в пояснице, осевую нагрузку нельзя»)."
+            "Сообщить, исправить, удалить или показать данные о себе в профиле: вес тела, рост, "
+            "возраст, цель, опыт, доступное оборудование, график, хронические травмы, грыжи, "
+            "постоянные ограничения и просьбы что-то о себе запомнить («я вешу 82», «моя цель — "
+            "набрать массу», «у меня грыжа в пояснице, осевую нагрузку нельзя», «запомни: болит "
+            "левое плечо», «удали мой вес из профиля», «что ты обо мне знаешь?»). "
+            "Вес снаряда в подходе сюда не относится. Если profile_open=true, открыта карточка "
+            "данных о себе: короткие «вес 82», «180», «27 лет» — это ответы для неё."
         ),
         MessageIntent.COACH_GENERAL: (
             "Приветствие, благодарность, мотивация, короткое согласие/реплика в диалоге с тренером "
@@ -206,15 +214,15 @@ class JevClassifier:
 
     @staticmethod
     def _state(text: str, context: RouteContext) -> str:
-        return json.dumps(
-            {
-                "message": text[:MAX_MESSAGE],
-                "bot_question_open": context.has_pending_question,
-                "bot_question": (context.pending_question or "")[:MAX_PENDING] or None,
-                "coach_spoke_last": context.coach_spoke_last,
-            },
-            ensure_ascii=False,
-        )
+        state = {
+            "message": text[:MAX_MESSAGE],
+            "bot_question_open": context.has_pending_question,
+            "bot_question": (context.pending_question or "")[:MAX_PENDING] or None,
+            "coach_spoke_last": context.coach_spoke_last,
+        }
+        if context.profile_open:
+            state["profile_open"] = True
+        return json.dumps(state, ensure_ascii=False)
 
     async def classify(self, text: str, context: RouteContext) -> Classification:
         state = self._state(text, context)

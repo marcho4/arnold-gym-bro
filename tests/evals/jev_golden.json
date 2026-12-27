@@ -617,5 +617,95 @@
     "text": "купи молоко по дороге домой",
     "expected": "unclear",
     "context": {}
+  },
+  {
+    "id": 101,
+    "text": "переименуй в жим лёжа",
+    "expected": "journal_rename",
+    "context": {}
+  },
+  {
+    "id": 102,
+    "text": "назови это упражнение тяга верхнего блока",
+    "expected": "journal_rename",
+    "context": {}
+  },
+  {
+    "id": 103,
+    "text": "название неправильное, должно быть разводка гантелей",
+    "expected": "journal_rename",
+    "context": {}
+  },
+  {
+    "id": 104,
+    "text": "переименуй жим лежак в жим лёжа",
+    "expected": "journal_rename",
+    "context": {}
+  },
+  {
+    "id": 105,
+    "text": "вешу 82",
+    "expected": "coach_profile",
+    "context": {}
+  },
+  {
+    "id": 106,
+    "text": "рост 180, мне 27",
+    "expected": "coach_profile",
+    "context": {}
+  },
+  {
+    "id": 107,
+    "text": "запомни: болит левое плечо",
+    "expected": "coach_profile",
+    "context": {}
+  },
+  {
+    "id": 108,
+    "text": "удали мой возраст из профиля",
+    "expected": "coach_profile",
+    "context": {}
+  },
+  {
+    "id": 109,
+    "text": "что ты обо мне знаешь?",
+    "expected": "coach_profile",
+    "context": {}
+  },
+  {
+    "id": 110,
+    "text": "покажи мой профиль",
+    "expected": "coach_profile",
+    "context": {}
+  },
+  {
+    "id": 111,
+    "text": "вес 82",
+    "expected": "coach_profile",
+    "context": {
+      "profile_open": true
+    }
+  },
+  {
+    "id": 112,
+    "text": "27 лет",
+    "expected": "coach_profile",
+    "context": {
+      "profile_open": true
+    }
+  },
+  {
+    "id": 113,
+    "text": "82 на 10",
+    "expected": "journal_add",
+    "context": {
+      "profile_open": true
+    }
+  },
+  {
+    "id": 114,
+    "text": "в последнем подходе вес был 82",
+    "expected": "journal_update",
+    "context": {}
   }
 ]
