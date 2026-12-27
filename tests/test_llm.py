@@ -232,7 +232,7 @@ def call(name, arguments, call_id="c1"):
 
 PROFILE_NULLS = {key: None for key in (
     "goal", "age", "height_cm", "weight_kg", "sex", "experience", "days_per_week",
-    "session_minutes", "equipment", "limitations", "diet_preferences", "activity_level",
+    "session_minutes", "equipment", "diet_preferences", "activity_level",
 )}
 
 
@@ -510,9 +510,9 @@ async def interpreted(text, context=CONTEXT, **overrides):
 
 async def test_interpreter_reads_facts_about_the_user():
     context = InterpretContext(today=TODAY, profile_open=True, profile={
-        "weight_kg": 80, "notes": [{"text": "болит плечо", "date": "2026-03-01"}],
+        "weight_kg": 80, "notes": [{"text": "хожу утром", "date": "2026-03-01"}],
     })
-    result, sent = await interpreted("вешу 82, плечо прошло", context, profile={
+    result, sent = await interpreted("вешу 82, теперь хожу вечером", context, profile={
         **FACT_NULLS, "weight_kg": 82, "goal": " ", "remove_notes": [1], "clear": ["age"],
         "add_notes": [" ", " не люблю выпады "],
     })
@@ -521,7 +521,7 @@ async def test_interpreter_reads_facts_about_the_user():
     )
     assert result.operations == () and not result.coach
     assert sent["profile_open"] is True
-    assert sent["profile"]["notes"] == [{"n": 1, "text": "болит плечо", "date": "2026-03-01"}]
+    assert sent["profile"]["notes"] == [{"n": 1, "text": "хожу утром", "date": "2026-03-01"}]
 
     result, _ = await interpreted("забудь всё", profile={**FACT_NULLS, "clear": ["all"]})
     assert result.profile == ProfilePatch(clear_all=True)

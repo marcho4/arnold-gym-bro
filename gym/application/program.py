@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+from ..domain.health import mentions_health
 from ..domain.metrics import summarize_workouts
 from ..domain.profile import FIELDS, ProfilePatch, facts
 from .ports import (
@@ -15,7 +16,7 @@ from .ports import (
     UnitOfWorkFactory,
 )
 from .profile import ProfileService
-from .views import MessageView, Outcome, ProgramView
+from .views import HEALTH_BLOCKED, MessageView, Outcome, ProgramView
 
 log = logging.getLogger(__name__)
 
@@ -114,12 +115,16 @@ class ProgramService:
             notice=notice,
         )
 
-    async def set_goal(self, user_id: int, goal: str) -> None:
+    async def set_goal(self, user_id: int, goal: str) -> str | None:
+        """Save the goal; returns why it was refused, if it was."""
+        if mentions_health(goal):
+            return HEALTH_BLOCKED
         async with self.uow() as uow:
             await uow.lock_user(user_id)
             patch = ProfilePatch(set={"goal": goal.strip()[:MAX_GOAL]})
             # The goal carries no date, so the exact local day does not matter here.
             await self.profile.apply(uow, user_id, patch, datetime.now(timezone.utc).date())
+        return None
 
     async def show(self, user_id: int, now: datetime, *, unlimited: bool) -> Outcome:
         async with self.uow(read_only=True) as uow:

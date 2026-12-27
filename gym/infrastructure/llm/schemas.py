@@ -52,7 +52,6 @@ class ProfileFacts(_Model):
     days_per_week: int | None
     session_minutes: int | None
     equipment: str | None
-    limitations: str | None
     diet_preferences: str | None
     activity_level: str | None
 
@@ -67,7 +66,7 @@ class ProfileArgs(ProfileFacts):
 
 ClearName = Literal[
     "goal", "age", "height_cm", "weight_kg", "sex", "experience", "days_per_week",
-    "session_minutes", "equipment", "limitations", "diet_preferences", "activity_level",
+    "session_minutes", "equipment", "diet_preferences", "activity_level",
     "notes", "all",
 ]
 

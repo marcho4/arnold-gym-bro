@@ -6,6 +6,7 @@ from datetime import date
 from typing import Any
 
 from ..domain.errors import DomainError
+from ..domain.health import mentions_health
 from ..domain.naming import similar
 from ..domain.profile import FIELDS, NOTES, ProfilePatch, ProfileRevision, facts
 from ..domain.workout import Entry, Operation as Op, Rename, Revision
@@ -26,6 +27,7 @@ from .profile import ProfileChanged
 from .routing import Certainty, Classification, MessageIntent, RouteContext
 from .state import ChatState, Focus, Pending
 from .views import (
+    HEALTH_BLOCKED,
     CancelPending,
     CardView,
     ChooseOption,
@@ -175,6 +177,9 @@ class ChatService:
                 )
                 return Outcome((*outcome.views, coach_view))
             return outcome
+        if mentions_health(text):  # before any model call; the text itself is never kept
+            log.info("health_blocked update_id=%d source=%s", update_id, source)
+            return await self.fail(update_id, user_id, today, HEALTH_BLOCKED, source)
         async with self.uow(read_only=True) as uow:
             state = (await uow.chat.get(user_id)).for_day(today)
             cancel = state.pending is not None and _normal(text) in CANCEL_WORDS

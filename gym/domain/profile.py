@@ -35,7 +35,6 @@ FIELDS: dict[str, FieldRule] = {
     "sex": FieldRule("Пол", limit=100),
     "goal": FieldRule("Цель", limit=1000),
     "experience": FieldRule("Опыт"),
-    "limitations": FieldRule("Ограничения"),
     "equipment": FieldRule("Оборудование"),
     "days_per_week": FieldRule("Тренировок в неделю", 1, 7, whole=True),
     "session_minutes": FieldRule("Минут на тренировку", 5, 600, whole=True),

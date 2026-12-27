@@ -128,13 +128,13 @@ async def test_an_impossible_value_rejects_the_whole_message(bot):
 
 
 async def test_notes_are_added_and_removed_by_number(bot):
-    view = shown(await bot.say("запомни", about(notes=("болит левое плечо", "сова"))))
-    assert [n.text for n in view.notes] == ["болит левое плечо", "сова"]
-    assert view.notices == ("Заметка: «болит левое плечо»", "Заметка: «сова»")
-    view = shown(await bot.say("плечо прошло", about(forget=(1,))))
+    view = shown(await bot.say("запомни", about(notes=("хожу по утрам", "сова"))))
+    assert [n.text for n in view.notes] == ["хожу по утрам", "сова"]
+    assert view.notices == ("Заметка: «хожу по утрам»", "Заметка: «сова»")
+    view = shown(await bot.say("теперь хожу вечером", about(forget=(1,))))
     assert [n.text for n in view.notes] == ["сова"]
     _, context = bot.interpreter.calls[-1]
-    assert context.profile["notes"][0]["text"] == "болит левое плечо" and context.profile_open
+    assert context.profile["notes"][0]["text"] == "хожу по утрам" and context.profile_open
     view = shown(await bot.say("удали заметку 5", about(forget=(5,))))
     assert "№5" in view.warning
 
@@ -219,7 +219,7 @@ async def test_a_redelivered_fact_is_applied_once_and_shows_the_card_again(bot):
 
 
 async def test_one_field_one_note_and_everything_can_be_cleared(bot):
-    await bot.say("…", about(weight_kg=82, height_cm=180, notes=("сова", "болит плечо")))
+    await bot.say("…", about(weight_kg=82, height_cm=180, notes=("сова", "хожу утром")))
     menu = shown(await bot.press(OpenProfile(clearing=True)))
     assert menu.clearing
     view = shown(await bot.press(ForgetProfile(key="weight_kg")))
@@ -228,7 +228,7 @@ async def test_one_field_one_note_and_everything_can_be_cleared(bot):
     again = await bot.press(ForgetProfile(key="weight_kg"))
     assert not again.saved and shown(again).warning == NOTHING_TO_CLEAR
     view = shown(await bot.press(ForgetProfile(note_id=menu.notes[0].id)))
-    assert [n.text for n in view.notes] == ["болит плечо"]
+    assert [n.text for n in view.notes] == ["хожу утром"]
     assert shown(await bot.press(ForgetProfile(note_id=menu.notes[0].id))).warning
     assert shown(await bot.press(ForgetProfile(key="nonsense"))).warning
 
@@ -328,18 +328,18 @@ async def test_profile_card_in_telegram(tg):
     assert "👤 О себе" in empty.text and "• Вес: «вешу 82»" in empty.text
     assert set(tg.buttons(empty)) == {"📅 Сегодня"}
 
-    tg.transcript = "вешу 82 запомни <b> болит плечо"
-    tg.expect(about(weight_kg=82, notes=("<b> болит плечо",)))
+    tg.transcript = "вешу 82 запомни <b> хожу утром"
+    tg.expect(about(weight_kg=82, notes=("<b> хожу утром",)))
     calls = await tg.send(voice={"file_size": len(tg.wire.voice)})
     (card,) = [c for c in calls if isinstance(c, SendMessage)]
     assert "✅ Вес: 82 кг" in card.text and "Вес: <b>82 кг</b> · 10 мар" in card.text
-    assert "1. &lt;b&gt; болит плечо · 10 мар" in card.text and "🎙" in card.text
+    assert "1. &lt;b&gt; хожу утром · 10 мар" in card.text and "🎙" in card.text
     assert calls[-1].reaction[0].emoji == "👌"
 
     calls = await tg.send(data=tg.buttons(card)["🗑 Удалить данные"], message_id=5001)
     (menu,) = [c for c in calls if isinstance(c, EditMessageText)]
     buttons = tg.buttons(menu)
-    assert set(buttons) == {"🗑 Вес", "🗑 1. <b> болит плечо", "🗑 Удалить всё", "⬅️ Назад"}
+    assert set(buttons) == {"🗑 Вес", "🗑 1. <b> хожу утром", "🗑 Удалить всё", "⬅️ Назад"}
     calls = await tg.send(data=buttons["🗑 Удалить всё"], message_id=5001)
     (cleared,) = [c for c in calls if isinstance(c, EditMessageText)]
     assert "✅ Данные о себе удалены" in cleared.text

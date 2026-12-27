@@ -3,6 +3,12 @@ from datetime import date
 
 from ..domain.workout import Entry, WorkoutSet
 
+HEALTH_BLOCKED = (
+    "Похоже, здесь есть сведения о здоровье. Я такое не храню: сообщение не сохранено и не "
+    "передано AI. Пришлите то же без них, например «жим 60 на 10». С болью или травмой "
+    "обратитесь к врачу."
+)
+
 
 @dataclass(frozen=True)
 class EntryView:

@@ -52,14 +52,14 @@ class ProgramHandlers:
         user_id = message.from_user.id
         goal = (command.args or "").strip()
         async with status.working(bot, message):
-            if goal:
-                await self.programs.set_goal(user_id, goal)
+            refused = await self.programs.set_goal(user_id, goal) if goal else None
+            saved = bool(goal) and refused is None
             view = await self.programs.overview(
                 user_id, self._now(), unlimited=self.access.is_admin(user_id),
-                picking=bool(goal), notice=GOAL_SAVED if goal else None,
+                picking=saved, notice=GOAL_SAVED if saved else refused,
             )
         await self.messenger.show(bot, message.chat.id, user_id, Outcome((view,)))
-        await status.finish(bot, message, saved=bool(goal))
+        await status.finish(bot, message, saved=saved)
 
     async def on_button(self, query: CallbackQuery, bot: Bot) -> None:
         with suppress(TelegramAPIError):
