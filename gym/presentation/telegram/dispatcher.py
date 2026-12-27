@@ -7,11 +7,13 @@ from ...application.access import AccessService
 from ...application.chat import ChatService
 from ...application.ports import SpeechToText
 from ...application.program import ProgramService
+from ...application.share import ShareService
 from .filters import PrivateChat
 from .handlers import AdminHandlers, ChatHandlers, Clock, on_error
 from .messenger import Messenger
 from .middlewares import AccessMiddleware, UserLock
 from .program import ProgramHandlers
+from .share import ShareHandlers
 from .voice import VoiceReader
 
 
@@ -24,6 +26,7 @@ def build_dispatcher(
     chat: ChatService,
     access: AccessService,
     programs: ProgramService,
+    shares: ShareService,
     speech: SpeechToText,
     zone: ZoneInfo,
     clock: Clock = utc_now,
@@ -41,6 +44,7 @@ def build_dispatcher(
     messenger = Messenger(chat)
     program = ProgramHandlers(programs, access, messenger, zone, clock)
     program.register(root)  # before the journal's catch-all command and button handlers
+    ShareHandlers(shares, zone, clock).register(root)
     ChatHandlers(chat, VoiceReader(speech), messenger, zone, clock).register(root)
     dp["program_handlers"] = program
     dp.include_router(root)

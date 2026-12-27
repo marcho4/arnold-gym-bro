@@ -5,8 +5,11 @@ from typing import Any
 from pydantic import ValidationError
 
 from ...application.ports import CoachContext, CoachError, CoachReply, HistoryQuery, HistorySearch
+from ...domain.errors import DomainError
+from ...domain.profile import ProfilePatch, patched
 from .client import ChatCompletions, GatewayError
-from .prompts import COACH_PROMPT
+from .interpreter import stated
+from .prompts import COACH_NO_PROGRAM_NOTE, COACH_PROGRAM_NOTE, COACH_PROMPT
 from .schemas import HistoryQueryArgs, ProfileArgs, strict_schema
 
 MAX_TOOL_CALLS = 6
@@ -36,7 +39,8 @@ PROFILE_TOOL = {
         "name": "update_profile",
         "description": (
             "Remember facts the user explicitly stated about themselves in the new message. "
-            "Use null for every field that was not stated."
+            "Use null for every field that was not stated. A text field replaces the stored one: "
+            "include what is still true in it."
         ),
         "strict": True,
         "parameters": strict_schema(ProfileArgs),
@@ -55,10 +59,15 @@ class LlmCoach:
     async def reply(self, text: str, context: CoachContext, search: HistorySearch) -> CoachReply:
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": COACH_PROMPT},
-            {"role": "user", "content": _dump({"message": text, "context": asdict(context)})},
+            {"role": "user", "content": _dump({
+                "message": text,
+                "program_note": COACH_PROGRAM_NOTE if context.program else COACH_NO_PROGRAM_NOTE,
+                "context": asdict(context),
+            })},
         ]
         calls, unread_pages, clipped = 0, set(), False
         profile: dict[str, Any] = {}
+        notes: list[str] = []
         try:
             while True:
                 options: dict[str, Any] = {
@@ -77,7 +86,7 @@ class LlmCoach:
                     answer = answer.strip()[:MAX_ANSWER]
                     if unread_pages or clipped:
                         answer += PARTIAL
-                    return CoachReply(answer, profile)
+                    return CoachReply(answer, profile, tuple(notes))
                 if not isinstance(tool_calls, list) or calls + len(tool_calls) > MAX_TOOL_CALLS:
                     raise ValueError("tool budget exceeded")
                 messages.append(
@@ -101,10 +110,19 @@ class LlmCoach:
                             entry.get("details_truncated") for entry in result.get("entries", [])
                         )
                     elif function["name"] == "update_profile":
-                        patch = ProfileArgs.model_validate_json(function["arguments"])
-                        stated = patch.model_dump(exclude_none=True)
-                        profile.update(stated)
-                        result = {"remembered": sorted(stated)}
+                        args = ProfileArgs.model_validate_json(function["arguments"])
+                        known = stated(args)
+                        note = (args.note or "").strip()
+                        try:
+                            patched({}, ProfilePatch(
+                                set=known, add_notes=(note,) if note else ()
+                            ), context.today)
+                        except DomainError as error:
+                            result = {"error": str(error)}
+                        else:
+                            profile.update(known)
+                            notes += [note] if note else []
+                            result = {"remembered": sorted(known) + ["note"] * bool(note)}
                     else:
                         raise ValueError("unknown tool")
                     messages.append(

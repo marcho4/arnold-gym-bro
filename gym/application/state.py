@@ -26,6 +26,10 @@ class Pending:
     choice_index: int | None = None
     choice_ids: list[int | None] = field(default_factory=list)
     new_name: str | None = None
+    # Renaming: the answer is the new name of this exercise.
+    rename_id: int | None = None
+    # A ProfilePatch from the same message, saved together with the operations.
+    profile: dict[str, Any] | None = None
 
 
 @dataclass
@@ -34,6 +38,7 @@ class ChatState:
     pending: Pending | None = None
     live_message_id: int | None = None
     coach_spoke_last: bool = False
+    profile_on: date | None = None  # the day /profile was opened, while it is the last card
 
     def for_day(self, today: date) -> "ChatState":
         """Drop a focus chosen on an earlier day and questions older than a day."""
@@ -41,7 +46,10 @@ class ChatState:
         pending = self.pending
         if pending and pending.created_on < today - timedelta(days=1):
             pending = None
-        return ChatState(focus, pending, self.live_message_id, self.coach_spoke_last)
+        profile_on = self.profile_on if self.profile_on == today else None
+        return ChatState(
+            focus, pending, self.live_message_id, self.coach_spoke_last, profile_on
+        )
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -51,6 +59,7 @@ class ChatState:
             )
         if self.pending:
             data["pending"]["created_on"] = self.pending.created_on.isoformat()
+        data["profile_on"] = self.profile_on.isoformat() if self.profile_on else None
         return data
 
     @classmethod
@@ -69,4 +78,5 @@ class ChatState:
             ) if pending else None,
             live_message_id=data.get("live_message_id"),
             coach_spoke_last=bool(data.get("coach_spoke_last")),
+            profile_on=date.fromisoformat(data["profile_on"]) if data.get("profile_on") else None,
         )

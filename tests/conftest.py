@@ -3,6 +3,7 @@ import secrets
 import subprocess
 from collections.abc import Callable
 from datetime import date
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import select
@@ -22,9 +23,11 @@ from gym.application.ports import (
     CoachContext,
     CoachReply,
     HistorySearch,
+    HypeContext,
     ProgramContext,
 )
 from gym.application.program import ProgramService
+from gym.application.share import ShareService
 from gym.application.routing import Certainty, Classification, MessageIntent, RouteContext
 from gym.config import database_url
 from gym.domain.workout import LoadKind
@@ -118,6 +121,22 @@ class FakeWriter:
         return text
 
 
+class FakeHype:
+    """Share picture phrases queued in order; an unexpected call fails the test."""
+
+    def __init__(self):
+        self.phrases: list[str | Exception] = []
+        self.calls: list[HypeContext] = []
+
+    async def phrase(self, context: HypeContext) -> str:
+        self.calls.append(context)
+        assert self.phrases, "unexpected share phrase"
+        phrase = self.phrases.pop(0)
+        if isinstance(phrase, Exception):
+            raise phrase
+        return phrase
+
+
 @pytest.fixture
 async def uow():
     engine = create_async_engine(database_url())
@@ -143,11 +162,13 @@ class Harness:
             uow,
             self.interpreter,
             JournalService(),
-            CoachService(uow, self.coach),
+            CoachService(uow, self.coach, ZoneInfo("Europe/Moscow")),
             self.classifier,
         )
         self.writer = FakeWriter()
         self.programs = ProgramService(uow, self.writer)
+        self.hype = FakeHype()
+        self.shares = ShareService(uow, self.hype)
         self.owner = new_owner()
         self.ids = itertools.count(secrets.randbelow(10**15))
         self.today = D1

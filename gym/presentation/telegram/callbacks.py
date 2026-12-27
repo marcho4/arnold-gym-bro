@@ -5,16 +5,19 @@ from aiogram.filters.callback_data import CallbackData
 from ...application.views import (
     CancelPending,
     ChooseOption,
+    ForgetProfile,
     GenerateProgram,
     ListDays,
     ListExercises,
     OpenDay,
     OpenExercise,
     OpenHistory,
+    OpenProfile,
     OpenProgram,
     PickProgram,
     ProgramAction,
     Refresh,
+    RenameExercise,
     RepeatLast,
     ShowProgram,
     Undo,
@@ -24,6 +27,14 @@ from ...application.views import (
 
 class UndoData(CallbackData, prefix="u"):
     rev: int
+
+
+class UndoRenameData(CallbackData, prefix="n"):
+    id: int
+
+
+class RenameData(CallbackData, prefix="e"):
+    ex: int
 
 
 class ExerciseData(CallbackData, prefix="x"):
@@ -66,6 +77,19 @@ class ProgramData(CallbackData, prefix="p"):
     n: int = 0  # days a week for g; 0 lets the coach choose
 
 
+class UndoProfileData(CallbackData, prefix="v"):
+    id: str
+
+
+class ProfileData(CallbackData, prefix="f"):
+    act: str = "o"  # o: open, c: choose what to delete, d: delete a field, n: a note, a: all
+    key: str = ""   # the field for d, the note id for n
+
+
+class ShareData(CallbackData, prefix="s"):
+    day: int  # day_code of the training day to draw
+
+
 def decode_program(data: str | None) -> ProgramAction:
     try:
         item = ProgramData.unpack(data or "")
@@ -96,6 +120,21 @@ def decode(data: str | None) -> UserAction:
         prefix = (data or "").split(":", 1)[0]
         if prefix == "u":
             return Undo(UndoData.unpack(data).rev or None)
+        if prefix == "n":
+            return Undo(rename_id=UndoRenameData.unpack(data).id)
+        if prefix == "v":
+            return Undo(profile_id=UndoProfileData.unpack(data).id)
+        if prefix == "f":
+            item = ProfileData.unpack(data)
+            if item.act == "a":
+                return ForgetProfile()
+            if item.act == "d" and item.key:
+                return ForgetProfile(key=item.key)
+            if item.act == "n" and item.key:
+                return ForgetProfile(note_id=item.key)
+            return OpenProfile(clearing=item.act == "c")
+        if prefix == "e":
+            return RenameExercise(RenameData.unpack(data).ex)
         if prefix == "x":
             item = ExerciseData.unpack(data)
             return OpenExercise(item.ex, _day(item.day))

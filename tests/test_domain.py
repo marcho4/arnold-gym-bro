@@ -4,7 +4,7 @@ import pytest
 
 from gym.domain.errors import DomainError
 from gym.domain.metrics import summarize_workouts
-from gym.domain.naming import clean_name, find_candidates, normalize_name
+from gym.domain.naming import clean_name, find_candidates, fold_name, normalize_name, similar
 from gym.domain.workout import (
     Entry,
     Exercise,
@@ -162,6 +162,8 @@ def test_snapshot_format_and_undo_only_while_unchanged():
     assert not revision.can_undo(item)
     assert not Revision(2, 7, Operation.UNDO, None, item.snapshot()).can_undo(item)
     assert not Revision(3, 7, Operation.EDIT, None, item.snapshot(), undone=True).can_undo(item)
+    # A merge is taken back only together with its rename.
+    assert not Revision(4, 7, Operation.MERGE, None, item.snapshot()).can_undo(item)
     item.restore(None)
     assert item.deleted and item.sets == []
     item.restore(snapshot)
@@ -210,6 +212,15 @@ def test_find_candidates_folds_yo_without_changing_normalize_name():
     assert find_candidates("жим лежа", [bench_yo, bench_ye]) == [bench_ye]
     assert find_candidates("подъем", [curl_yo]) == [curl_yo]
     assert find_candidates("лёжа", [bench_ye]) == [bench_ye]
+
+
+def test_similar_names_come_first_then_recent_ones():
+    assert fold_name("  Жим  Лёжа ") == "жим лежа"
+    recent = [Exercise(1, "Тяга"), Exercise(2, "Присед"), Exercise(3, "Жим лёжа"),
+              Exercise(4, "Жим у окна")]
+    assert [e.id for e in similar("Жим лежак", recent, 3)] == [3, 4, 1]
+    assert [e.id for e in similar("Пуловер", recent, 2)] == [1, 2]
+    assert similar("Жим", [], 4) == []
 
 
 def metric_entry(day, name="Жим", load=LoadKind.KG, kg=60, reps=10, deleted=False, is_warmup=False):

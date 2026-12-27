@@ -7,7 +7,7 @@ import httpx
 import pytest
 from aiogram.methods import EditMessageText, SendMessage
 
-from gym.application.ports import ProgramContext, ProgramError
+from gym.application.ports import CoachReply, ProgramContext, ProgramError
 from gym.application.program import (
     ALREADY,
     FAILED,
@@ -148,7 +148,9 @@ async def test_the_model_gets_goal_workouts_and_safe_profile_only(bot):
     (context,) = bot.writer.calls
     assert isinstance(context, ProgramContext)
     assert context.goal == "масса" and context.days_per_week is None
-    assert context.profile == {"age": 30, "equipment": "зал"}
+    assert context.profile == {
+        "age": 30, "equipment": "зал", "diet_preferences": "без молока",
+    }, "what /profile shows, without unknown keys"
     assert [w["date"] for w in context.workouts] == ["2026-03-08", "2026-03-09", "2026-03-10"]
     assert context.workouts[0]["sets"] == [
         {"position": 1, "kg": 60, "reps": 10, "load_kind": "kg", "is_warmup": False}
@@ -335,3 +337,38 @@ async def test_writer_failures_raise_program_error(reply):
                 today=D1, goal="g", days_per_week=3, profile={}, metrics={}, workouts=[],
                 workouts_scope={}, previous_program=None,
             ))
+
+
+async def test_the_coach_sees_only_the_latest_ready_program(bot):
+    await bot.say("жим", said(op("add", "Жим лёжа", s(60, 10))))
+    bot.coach.replies.append(CoachReply("Программы нет."))
+    await bot.say("что по моей программе?", said(coach=True))
+    _, context, _ = bot.coach.calls[-1]
+    assert context.program is None
+
+    await bot.programs.set_goal(bot.owner, "сила в жиме")
+    started = await bot.programs.start(bot.owner, 3, NOW, unlimited=False)
+    bot.writer.texts.append("День А: жим 3×5\nДень Б: тяги")
+    await bot.programs.run(bot.owner, started.program_id, D1)
+    pending = await bot.programs.start(bot.owner, 4, NOW + PERIOD, unlimited=False)
+    assert pending.program_id  # a newer pending generation must not hide the ready one
+
+    bot.coach.replies.append(CoachReply("Следующий — день Б."))
+    await bot.say("что делать на следующей тренировке по программе?", said(coach=True))
+    _, context, _ = bot.coach.calls[-1]
+    assert context.program["text"] == "День А: жим 3×5\nДень Б: тяги"
+    assert context.program["goal"] == "сила в жиме" and context.program["days_per_week"] == 3
+    assert context.program["age_days"] >= 0
+
+
+async def test_the_coach_dates_the_program_in_the_app_timezone(bot):
+    await bot.programs.set_goal(bot.owner, "сила в жиме")
+    after_midnight = datetime(2026, 3, 10, 1, 30, tzinfo=ZONE)  # still 9 March in UTC
+    started = await bot.programs.start(bot.owner, 3, after_midnight, unlimited=False)
+    bot.writer.texts.append("День А: жим 3×5")
+    await bot.programs.run(bot.owner, started.program_id, D1)
+
+    bot.coach.replies.append(CoachReply("ok"))
+    await bot.say("что по программе?", said(coach=True), day=D1)
+    _, context, _ = bot.coach.calls[-1]
+    assert context.program["created_on"] == "2026-03-10" and context.program["age_days"] == 0

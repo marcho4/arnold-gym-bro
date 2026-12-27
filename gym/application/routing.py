@@ -11,6 +11,7 @@ class MessageIntent(StrEnum):
     JOURNAL_REPEAT = "journal_repeat"
     JOURNAL_SHOW_EXERCISE = "journal_show_exercise"
     JOURNAL_SHOW_DAY = "journal_show_day"
+    JOURNAL_RENAME = "journal_rename"
     JOURNAL_UNDO = "journal_undo"
     CANCEL = "cancel"
 
@@ -20,7 +21,7 @@ class MessageIntent(StrEnum):
     COACH_TECHNIQUE = "coach_technique"
     COACH_NUTRITION = "coach_nutrition"
     COACH_RECOVERY = "coach_recovery"
-    COACH_PROFILE = "coach_profile"
+    COACH_PROFILE = "coach_profile"  # facts about the user: state, change, clear or show
     COACH_GENERAL = "coach_general"
 
     # Other
@@ -40,6 +41,7 @@ class RouteContext:
     has_pending_question: bool = False
     pending_question: str | None = None
     coach_spoke_last: bool = False
+    profile_open: bool = False      # the /profile card is what the user looks at
 
 
 @dataclass(frozen=True)

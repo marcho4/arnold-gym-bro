@@ -86,3 +86,11 @@ async def test_unusable_responses_raise_router_error(response):
     classifier, _ = jev(response)
     with pytest.raises(RouterError):
         await classifier.classify("жим 60 на 10", RouteContext())
+
+
+async def test_an_open_profile_card_is_mentioned_only_when_open():
+    classifier, seen = jev(choice("coach_profile"), choice("journal_add"))
+    await classifier.classify("вес 82", RouteContext(profile_open=True))
+    await classifier.classify("82 на 10", RouteContext())
+    first, second = (json.loads(json.loads(r.content)["state"]) for r in seen)
+    assert first["profile_open"] is True and "profile_open" not in second

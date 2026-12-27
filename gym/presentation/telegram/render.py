@@ -15,6 +15,7 @@ from ...application.views import (
     HelpView,
     HistoryView,
     MessageView,
+    ProfileView,
     ProgramView,
     QuestionView,
     View,
@@ -28,9 +29,14 @@ from .callbacks import (
     HistoryData,
     ListData,
     OptionData,
+    ProfileData,
     ProgramData,
+    RenameData,
     RepeatData,
+    ShareData,
     UndoData,
+    UndoProfileData,
+    UndoRenameData,
     day_code,
 )
 
@@ -43,6 +49,22 @@ LONG_NOTE = 300
 DAY_BUTTONS = 8
 EXERCISES = ("упражнение", "упражнения", "упражнений")
 
+# How to fill every profile field, shown while it is empty.
+PROFILE_EXAMPLES = {
+    "height_cm": "рост 180",
+    "weight_kg": "вешу 82",
+    "age": "мне 27",
+    "sex": "пол мужской",
+    "goal": "моя цель — набрать массу",
+    "experience": "тренируюсь два года",
+    "limitations": "грыжа в пояснице, осевую нельзя",
+    "equipment": "дома гантели до 24 кг",
+    "days_per_week": "могу тренироваться 3 раза в неделю",
+    "session_minutes": "на тренировку есть час",
+    "activity_level": "работа сидячая",
+    "diet_preferences": "не ем молочное",
+}
+
 HELP = """<b>Арнольд — дневник тренировок и тренер</b>
 
 Пишите или диктуйте голосом прямо в зале:
@@ -52,10 +74,14 @@ HELP = """<b>Арнольд — дневник тренировок и трен�
 • «В последнем 9», «во втором 65» — исправлю
 • «Удали последний подход», «отмени» — уберу
 • «Как в прошлый раз» — повторю прошлую тренировку
+• «Переименуй в жим лёжа» или ✏️ под карточкой — исправлю название упражнения
 • «Вчера присед 100 на 5» — запишу задним числом
 • «Что я делал вчера?», «покажи прошлую тренировку» — покажу день целиком
+• «📸 Поделиться» под карточкой дня — картинка для сторис с рекордами дня
 
 Тренеру — обычным вопросом: «как растёт мой жим?», «составь программу на 3 дня».
+
+О себе — тоже обычным сообщением: «вешу 82», «рост 180, мне 27», «запомни: болит левое плечо», «удали мой вес». Всё, что бот о вас знает, видно в /profile; это учитывают тренер и программа.
 
 /program — подробная программа под вашу цель по вашему дневнику. Сохраняется, составляется раз в 30 дней; лучше после 2–3 недель записей.
 
@@ -67,6 +93,7 @@ HELP = """<b>Арнольд — дневник тренировок и трен�
 /days — тренировки по дням
 /exercises — упражнения и история
 /program — моя программа тренировок
+/profile — данные о себе и заметки
 /undo — отменить последнее изменение
 /cancel — сбросить незаконченный ввод
 
@@ -188,14 +215,24 @@ def _head(view: CardView) -> list[str]:
     return lines
 
 
-def _transcript(view: CardView) -> list[str]:
+def _undo(view: CardView) -> tuple[str, CallbackData] | None:
+    if view.undo_profile:
+        return ("↩️ Отменить", UndoProfileData(id=view.undo_profile))
+    if view.undo_rename:
+        return ("↩️ Отменить", UndoRenameData(id=view.undo_rename))
+    if view.undo_revision:
+        return ("↩️ Отменить", UndoData(rev=view.undo_revision))
+    return None
+
+
+def _transcript(view: CardView | ProfileView) -> list[str]:
     if not view.transcript:
         return []
     return ["", f"🎙 <i>«{escape(_clip(view.transcript, LONG_NOTE))}»</i>"]
 
 
 def card(view: CardView) -> Rendered:
-    """The exercise in focus with the rest of its day, or the whole day without a focus."""
+    """The exercise in focus, or the whole day without a focus."""
     if view.exercise is None:
         return day_card(view)
     lines = _head(view)
@@ -215,17 +252,16 @@ def card(view: CardView) -> Rendered:
         )
         if view.previous.plan and (entry is None or not entry.sets):
             lines.append(f"<i>🎯 План: {escape(_clip(view.previous.plan, LONG_NOTE))}</i>")
-    if view.others:
-        lines += ["", "Ещё в этот день:"]
-        lines += [f"• {escape(e.exercise)}: {escape(compact(e.sets))}" for e in view.others]
     lines += _transcript(view)
     actions: list[tuple[str, CallbackData]] = []
-    if view.undo_revision:
-        actions.append(("↩️ Отменить", UndoData(rev=view.undo_revision)))
+    if undo := _undo(view):
+        actions.append(undo)
     if view.can_repeat and view.exercise_id is not None:
         actions.append(("🔁 Как в прошлый раз", RepeatData(ex=view.exercise_id)))
     rows = [actions, [
         ("📖 История", HistoryData(ex=view.exercise_id, off=0)),
+        ("✏️ Название", RenameData(ex=view.exercise_id)),
+    ], [
         ("📅 День", DayData(day=day_code(view.date))),
         ("📋 Упражнения", ListData(off=0)),
     ]]
@@ -254,8 +290,8 @@ def day_card(view: CardView) -> Rendered:
         lines += ["", "В этот день тренировок не записано."]
     lines += _transcript(view)
     rows: list[list[tuple[str, CallbackData]]] = []
-    if view.undo_revision:
-        rows.append([("↩️ Отменить", UndoData(rev=view.undo_revision))])
+    if undo := _undo(view):
+        rows.append([undo])
     rows += _pairs([
         (entry.exercise, ExerciseData(ex=entry.exercise_id, day=day_code(view.date)))
         for entry in entries[:DAY_BUTTONS]
@@ -268,6 +304,8 @@ def day_card(view: CardView) -> Rendered:
         steps.append((f"{day_button(view.later, view.today)} →",
                       DayData(day=day_code(view.later))))
     rows.append(steps)
+    if any(not item.is_warmup for entry in entries for item in entry.sets):
+        rows.append([("📸 Поделиться", ShareData(day=day_code(view.date)))])
     rows.append([("📅 Тренировки", DaysData(off=0)), ("📋 Упражнения", ListData(off=0))])
     text, markup = "\n".join(lines), _keyboard(rows)
     return _fit(text, markup) or Rendered(text, markup)
@@ -399,6 +437,53 @@ def program(view: ProgramView) -> Rendered:
     return _fit(text, markup) or Rendered(text, markup)
 
 
+def profile(view: ProfileView) -> Rendered:
+    """Everything known about the person, the empty fields and how to fill them."""
+    lines = [f"✅ {escape(notice)}" for notice in view.notices]
+    if view.warning:
+        lines.append(f"⚠️ {escape(view.warning)}")
+    if lines:
+        lines.append("")
+    lines.append("<b>👤 О себе</b>")
+    filled = [item for item in view.items if item.value is not None]
+    for item in filled:
+        line = f"{item.label}: <b>{escape(item.value)}</b>"
+        if item.stated_on:
+            line += f" · {short_date(item.stated_on, view.today)}"
+        lines.append(line)
+    if view.notes:
+        lines += ["", "<b>📝 Заметки</b>"]
+        lines += [
+            f"{n}. {escape(note.text)} · {short_date(note.date, view.today)}"
+            for n, note in enumerate(view.notes, 1)
+        ]
+    rows: list[list[tuple[str, CallbackData]]] = []
+    if view.clearing:
+        lines += ["", "Что удалить? Удалённое можно вернуть кнопкой «↩️ Отменить»."]
+        rows += _pairs([(f"🗑 {i.label}", ProfileData(act="d", key=i.key)) for i in filled])
+        rows += [
+            [(f"🗑 {n}. {_clip(note.text, 40)}", ProfileData(act="n", key=note.id))]
+            for n, note in enumerate(view.notes, 1)
+        ]
+        rows += [[("🗑 Удалить всё", ProfileData(act="a"))], [("⬅️ Назад", ProfileData())]]
+    else:
+        empty = [item for item in view.items if item.value is None]
+        if empty:
+            lines += ["", "<b>Не указано</b> — просто скажите или напишите:"]
+            lines += [f"• {i.label}: «{PROFILE_EXAMPLES[i.key]}»" for i in empty]
+        if not view.notes:
+            lines += ["", "📝 Заметок нет. Добавить: «запомни: болит левое плечо»."]
+        lines += ["", "<i>Тренер и /program видят ровно эти данные. Исправить — сообщением.</i>"]
+        lines += _transcript(view)
+        if view.undo_id:
+            rows.append([("↩️ Отменить", UndoProfileData(id=view.undo_id))])
+        if filled or view.notes:
+            rows.append([("🗑 Удалить данные", ProfileData(act="c"))])
+        rows.append([("📅 Сегодня", DayData(day=0))])
+    text, markup = "\n".join(lines), _keyboard(rows)
+    return _fit(text, markup) or Rendered(text, markup)
+
+
 def render(view: View) -> Rendered:
     if isinstance(view, CardView):
         return card(view)
@@ -412,6 +497,8 @@ def render(view: View) -> Rendered:
         return question(view)
     if isinstance(view, ProgramView):
         return program(view)
+    if isinstance(view, ProfileView):
+        return profile(view)
     if isinstance(view, HelpView):
         return Rendered(HELP)
     if isinstance(view, MessageView):

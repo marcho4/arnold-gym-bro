@@ -1,10 +1,11 @@
 import asyncio
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from ..domain.metrics import summarize_workouts
+from ..domain.profile import FIELDS, ProfilePatch, facts
 from .ports import (
     Program,
     ProgramContext,
@@ -13,6 +14,7 @@ from .ports import (
     UnitOfWork,
     UnitOfWorkFactory,
 )
+from .profile import ProfileService
 from .views import MessageView, Outcome, ProgramView
 
 log = logging.getLogger(__name__)
@@ -28,13 +30,8 @@ DETAIL_LIMIT = 150
 SET_LIMIT = 12
 NOTE_LIMIT = 200
 PREVIOUS_LIMIT = 8000
-MAX_GOAL = 1000
+MAX_GOAL = FIELDS["goal"].limit
 DAY_CHOICES = (2, 3, 4, 5, 6)
-# Profile fields that matter for a program. Nothing that identifies the person.
-PROFILE_KEYS = (
-    "age", "sex", "height_cm", "weight_kg", "experience", "days_per_week", "session_minutes",
-    "equipment", "limitations", "activity_level",
-)
 
 NO_PROGRAM = "Сохранённой программы пока нет."
 ALREADY = "Программа уже составляется — пришлю, как только будет готова."
@@ -76,6 +73,7 @@ class ProgramService:
 
     def __init__(self, uow: UnitOfWorkFactory, writer: ProgramWriter):
         self.uow, self.writer = uow, writer
+        self.profile = ProfileService()
 
     async def recover(self) -> None:
         """Generations cut off by a restart failed; their attempt is not spent."""
@@ -119,9 +117,9 @@ class ProgramService:
     async def set_goal(self, user_id: int, goal: str) -> None:
         async with self.uow() as uow:
             await uow.lock_user(user_id)
-            memory = await uow.coach.get(user_id)
-            memory.profile = {**memory.profile, "goal": goal.strip()[:MAX_GOAL]}
-            await uow.coach.save(user_id, memory)
+            patch = ProfilePatch(set={"goal": goal.strip()[:MAX_GOAL]})
+            # The goal carries no date, so the exact local day does not matter here.
+            await self.profile.apply(uow, user_id, patch, datetime.now(timezone.utc).date())
 
     async def show(self, user_id: int, now: datetime, *, unlimited: bool) -> Outcome:
         async with self.uow(read_only=True) as uow:
@@ -230,7 +228,8 @@ class ProgramService:
             today=today,
             goal=program.goal,
             days_per_week=program.days_per_week,
-            profile={key: profile[key] for key in PROFILE_KEYS if profile.get(key) is not None},
+            # Everything /profile shows; the goal is the one the program was requested for.
+            profile={k: v for k, v in facts(profile, today).items() if k != "goal"},
             metrics=summarize_workouts(entries, today),
             workouts=workouts,
             workouts_scope={

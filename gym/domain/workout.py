@@ -28,6 +28,7 @@ class Operation(StrEnum):
     REPEAT = "repeat"
     DELETE = "delete"
     UNDO = "undo"
+    MERGE = "merge"  # part of an exercise rename; undone only together with it
 
 
 def _kg(value: Any, prefix: str) -> int | float:
@@ -350,7 +351,27 @@ class Revision:
         """Undo is safe only while the entry still looks exactly as this change left it."""
         return (
             not self.undone
-            and self.operation is not Operation.UNDO
+            and self.operation not in (Operation.UNDO, Operation.MERGE)
             and entry.id == self.entry_id
             and entry.content() == Entry.content_of(self.after)
         )
+
+
+@dataclass(frozen=True)
+class Rename:
+    """An exercise renamed, or merged into ``target_id`` when that name was taken.
+
+    ``moved`` are entries that changed exercise; ``merged`` are the MERGE revisions of
+    same-day entries that were combined. ``last_revision_id`` is the newest revision of
+    the user right after the rename: a later active revision means the journal changed.
+    """
+
+    id: int
+    exercise_id: int
+    target_id: int | None
+    old_name: str
+    new_name: str
+    moved: tuple[int, ...] = ()
+    merged: tuple[int, ...] = ()
+    last_revision_id: int = 0
+    undone: bool = False

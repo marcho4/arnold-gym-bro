@@ -7,14 +7,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...application.ports import CoachMemory, HistoryQuery, Program
 from ...application.state import ChatState
-from ...domain.naming import normalize_name
-from ...domain.workout import Entry, Exercise, Operation, Revision, WorkoutSet
+from ...domain.naming import fold_name, normalize_name
+from ...domain.workout import Entry, Exercise, Operation, Rename, Revision, WorkoutSet
 from .tables import (
     AllowedUserRow,
     ChatStateRow,
     CoachMemoryRow,
     EntryRow,
     EventRow,
+    ExerciseRenameRow,
     ProcessedUpdateRow,
     ProgramRow,
     RevisionRow,
@@ -37,6 +38,24 @@ def _entry(row: EntryRow, station: StationRow) -> Entry:
         id=row.id,
         revision=row.revision,
         deleted=row.deleted_at is not None,
+    )
+
+
+# Revisions the generic undo never takes back on their own.
+NOT_UNDOABLE = (Operation.UNDO.value, Operation.MERGE.value)
+
+
+def _rename(row: ExerciseRenameRow) -> Rename:
+    return Rename(
+        id=row.id,
+        exercise_id=row.station_id,
+        target_id=row.target_station_id,
+        old_name=row.old_name,
+        new_name=row.new_name,
+        moved=tuple(row.moved_entry_ids or ()),
+        merged=tuple(row.merge_revision_ids or ()),
+        last_revision_id=row.last_revision_id,
+        undone=row.undone_at is not None,
     )
 
 
@@ -106,6 +125,46 @@ class SqlJournalRepository:
             )
         )
         return _exercise(row)
+
+    async def find_exercise(self, user_id: int, name: str) -> Exercise | None:
+        """Any exercise of the user named like ``name``, hidden ones included.
+
+        Names that differ only by «ё» match; an exact normalized name wins.
+        """
+        rows = list(await self.session.scalars(
+            select(StationRow)
+            .where(
+                StationRow.user_id == user_id,
+                func.replace(StationRow.normalized_name, "ё", "е") == fold_name(name),
+            )
+            .order_by(StationRow.id)
+        ))
+        exact = [row for row in rows if row.normalized_name == normalize_name(name)]
+        row = (exact or rows or [None])[0]
+        return _exercise(row) if row else None
+
+    async def rename_exercise(self, user_id: int, exercise_id: int, name: str) -> None:
+        await self.session.execute(
+            update(StationRow)
+            .where(StationRow.id == exercise_id, StationRow.user_id == user_id)
+            .values(name=name, normalized_name=normalize_name(name))
+        )
+
+    async def entries_of(self, user_id: int, exercise_id: int) -> list[Entry]:
+        return await self._all(
+            self._entries(user_id)
+            .where(EntryRow.station_id == exercise_id)
+            .order_by(EntryRow.training_date, EntryRow.id)
+        )
+
+    async def move_entries(self, user_id: int, entry_ids: list[int], exercise_id: int) -> None:
+        if not entry_ids:
+            return
+        await self.session.execute(
+            update(EntryRow)
+            .where(EntryRow.user_id == user_id, EntryRow.id.in_(entry_ids))
+            .values(station_id=exercise_id, updated_at=utcnow())
+        )
 
     async def entry(self, user_id: int, exercise_id: int, day: date) -> Entry | None:
         return await self._one(
@@ -252,7 +311,7 @@ class SqlJournalRepository:
             .where(
                 RevisionRow.user_id == user_id,
                 RevisionRow.undone_at.is_(None),
-                RevisionRow.operation != Operation.UNDO.value,
+                RevisionRow.operation.notin_(NOT_UNDOABLE),
             )
             .order_by(RevisionRow.id.desc())
             .limit(limit)
@@ -272,7 +331,7 @@ class SqlJournalRepository:
                 EntryRow.user_id == user_id,
                 StationRow.user_id == user_id,
                 RevisionRow.undone_at.is_(None),
-                RevisionRow.operation != Operation.UNDO.value,
+                RevisionRow.operation.notin_(NOT_UNDOABLE),
             )
             .order_by(RevisionRow.id.desc())
             .limit(limit)
@@ -283,6 +342,78 @@ class SqlJournalRepository:
     async def mark_undone(self, revision_id: int) -> None:
         await self.session.execute(
             update(RevisionRow).where(RevisionRow.id == revision_id).values(undone_at=utcnow())
+        )
+
+    async def last_revision_id(self, user_id: int) -> int:
+        return await self.session.scalar(
+            select(func.coalesce(func.max(RevisionRow.id), 0))
+            .where(RevisionRow.user_id == user_id)
+        )
+
+    async def changed_since(self, user_id: int, revision_id: int) -> bool:
+        """Whether an active change of an entry came after ``revision_id``."""
+        return await self.session.scalar(
+            select(
+                select(RevisionRow.id)
+                .where(
+                    RevisionRow.user_id == user_id,
+                    RevisionRow.id > revision_id,
+                    RevisionRow.undone_at.is_(None),
+                    RevisionRow.operation.notin_(NOT_UNDOABLE),
+                )
+                .exists()
+            )
+        )
+
+    async def add_rename(
+        self,
+        user_id: int,
+        exercise_id: int,
+        target_id: int | None,
+        old_name: str,
+        new_name: str,
+        moved: list[int],
+        merged: list[int],
+        last_revision_id: int,
+    ) -> int:
+        row = ExerciseRenameRow(
+            user_id=user_id,
+            station_id=exercise_id,
+            target_station_id=target_id,
+            old_name=old_name,
+            new_name=new_name,
+            moved_entry_ids=list(moved),
+            merge_revision_ids=list(merged),
+            last_revision_id=last_revision_id,
+            created_at=utcnow(),
+        )
+        self.session.add(row)
+        await self.session.flush()
+        return row.id
+
+    async def latest_rename(self, user_id: int) -> Rename | None:
+        row = await self.session.scalar(
+            select(ExerciseRenameRow)
+            .where(ExerciseRenameRow.user_id == user_id, ExerciseRenameRow.undone_at.is_(None))
+            .order_by(ExerciseRenameRow.id.desc())
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
+        return _rename(row) if row else None
+
+    async def rename(self, user_id: int, rename_id: int) -> Rename | None:
+        row = await self.session.scalar(
+            select(ExerciseRenameRow)
+            .where(ExerciseRenameRow.id == rename_id, ExerciseRenameRow.user_id == user_id)
+            .execution_options(populate_existing=True)
+        )
+        return _rename(row) if row else None
+
+    async def mark_rename_undone(self, rename_id: int) -> None:
+        await self.session.execute(
+            update(ExerciseRenameRow)
+            .where(ExerciseRenameRow.id == rename_id)
+            .values(undone_at=utcnow())
         )
 
     async def search(self, user_id: int, query: HistoryQuery, limit: int) -> list[Entry]:
@@ -327,10 +458,19 @@ class SqlCoachMemoryRepository:
         row = await self.session.get(CoachMemoryRow, user_id, populate_existing=True)
         if row is None:
             return CoachMemory()
-        return CoachMemory(profile=dict(row.profile or {}), turns=list(row.turns or []))
+        return CoachMemory(
+            profile=dict(row.profile or {}),
+            turns=list(row.turns or []),
+            profile_undo=list(row.profile_undo or []),
+        )
 
     async def save(self, user_id: int, memory: CoachMemory) -> None:
-        values = {"profile": memory.profile, "turns": memory.turns, "updated_at": utcnow()}
+        values = {
+            "profile": memory.profile,
+            "turns": memory.turns,
+            "profile_undo": memory.profile_undo,
+            "updated_at": utcnow(),
+        }
         await self.session.execute(
             pg_insert(CoachMemoryRow)
             .values(user_id=user_id, version=1, **values)

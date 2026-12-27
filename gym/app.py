@@ -9,10 +9,12 @@ from .application.chat import ChatService
 from .application.coach import CoachService
 from .application.journal import JournalService
 from .application.program import ProgramService
+from .application.share import ShareService
 from .config import Settings, database_url
 from .infrastructure.db.uow import SqlUnitOfWorkFactory
 from .infrastructure.llm.client import ChatCompletions
 from .infrastructure.llm.coach import LlmCoach
+from .infrastructure.llm.hype import HYPE_TIMEOUT, LlmHypeWriter
 from .infrastructure.llm.interpreter import LlmInterpreter
 from .infrastructure.llm.jev import JevClassifier, SystemOne
 from .infrastructure.llm.program import PROGRAM_TIMEOUT, LlmProgramWriter
@@ -42,7 +44,7 @@ async def run(settings: Settings, bot_class: type[Bot] = Bot) -> None:
                 uow,
                 LlmInterpreter(completions),
                 JournalService(),
-                CoachService(uow, LlmCoach(completions)),
+                CoachService(uow, LlmCoach(completions), settings.timezone),
                 classifier,
             )
             programs = ProgramService(uow, LlmProgramWriter(
@@ -53,6 +55,10 @@ async def run(settings: Settings, bot_class: type[Bot] = Bot) -> None:
                 effort=settings.program_reasoning_effort,
             ))
             await programs.recover()
+            shares = ShareService(uow, LlmHypeWriter(ChatCompletions(
+                http, settings.llm_base_url, settings.llm_api_key, settings.llm_model,
+                timeout=HYPE_TIMEOUT,
+            )))
             speech = HttpSpeechToText(
                 http, settings.stt_base_url, settings.stt_api_key, settings.stt_model
             )
@@ -60,6 +66,7 @@ async def run(settings: Settings, bot_class: type[Bot] = Bot) -> None:
                 chat=chat,
                 access=AccessService(uow, settings.admin_ids),
                 programs=programs,
+                shares=shares,
                 speech=speech,
                 zone=settings.timezone,
             )

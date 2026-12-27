@@ -1,10 +1,13 @@
 import json
-from datetime import date
+from datetime import date, tzinfo
 from typing import Any
 
+from ..domain.errors import DomainError
 from ..domain.metrics import summarize_workouts
+from ..domain.profile import ProfilePatch, facts
 from ..domain.workout import Entry
 from .ports import Coach, CoachContext, CoachReply, HistoryQuery, UnitOfWork, UnitOfWorkFactory
+from .profile import ProfileChanged, ProfileService
 
 HISTORY_LIMIT = 100
 DETAIL_LIMIT = 40
@@ -22,13 +25,25 @@ def _records(entry: Entry) -> list[dict[str, Any]]:
 
 
 class CoachService:
-    def __init__(self, uow: UnitOfWorkFactory, coach: Coach):
-        self.uow, self.coach = uow, coach
+    def __init__(self, uow: UnitOfWorkFactory, coach: Coach, zone: tzinfo):
+        self.uow, self.coach, self.zone = uow, coach, zone
+        self.profile = ProfileService()
 
     async def reply(self, user_id: int, text: str, today: date) -> CoachReply:
         async with self.uow(read_only=True) as uow:
             memory = await uow.coach.get(user_id)
             raw_entries = await uow.journal.history(user_id, limit=HISTORY_LIMIT + 1, until=today)
+            ready = await uow.programs.latest(user_id, "ready")
+        program = None
+        if ready is not None and ready.text:
+            made = ready.created_at.astimezone(self.zone).date()  # stored in UTC
+            program = {
+                "created_on": made.isoformat(),
+                "age_days": (today - made).days,
+                "goal": ready.goal,
+                "days_per_week": ready.days_per_week,
+                "text": ready.text,
+            }
         history_is_complete = len(raw_entries) <= HISTORY_LIMIT
         entries = raw_entries[:HISTORY_LIMIT]
         details = []
@@ -44,7 +59,7 @@ class CoachService:
             })
         context = CoachContext(
             today=today,
-            profile=memory.profile,
+            profile=facts(memory.profile, today),
             conversation=memory.turns,
             history=details,
             history_scope={
@@ -55,6 +70,7 @@ class CoachService:
                 "history_is_complete": history_is_complete,
             },
             metrics=summarize_workouts(entries, today),
+            program=program,
         )
 
         async def search(query: HistoryQuery) -> dict[str, Any]:
@@ -62,15 +78,25 @@ class CoachService:
 
         return await self.coach.reply(text, context, search)
 
-    async def remember(self, uow: UnitOfWork, user_id: int, text: str, reply: CoachReply) -> None:
+    async def remember(
+        self, uow: UnitOfWork, user_id: int, text: str, reply: CoachReply, today: date
+    ) -> ProfileChanged | None:
+        """Keep the turn and the facts the coach picked up; returns what changed in the profile."""
         memory = await uow.coach.get(user_id)
-        memory.profile = {**memory.profile, **reply.profile_updates}
+        changed = None
+        patch = ProfilePatch(set=reply.profile_updates, add_notes=reply.notes)
+        if patch.changes:
+            try:
+                changed = await self.profile.change_in(uow, user_id, memory, patch, today)
+            except DomainError:
+                pass  # an unusable fact must not cost the user the answer
         memory.turns = [
             *memory.turns,
             {"role": "user", "content": text[:6000]},
             {"role": "assistant", "content": reply.answer[:12000]},
         ][-MEMORY_TURNS:]
         await uow.coach.save(user_id, memory)
+        return changed if changed and changed.fields else None
 
     async def search(self, user_id: int, today: date, query: HistoryQuery) -> dict[str, Any]:
         """One page of the owner's active entries. The owner never comes from the model."""

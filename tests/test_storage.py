@@ -147,7 +147,7 @@ async def test_coach_search_is_owner_scoped_bounded_and_paged(uow):
     await add(uow, owner, "Тяга", D1, ws(40))
     await add(uow, owner, "Тяга", D2, ws(45), deleted=True)
     await add(uow, other, "Жим", D1, ws(999))
-    coach = CoachService(uow, NoCoach())
+    coach = CoachService(uow, NoCoach(), timezone.utc)
     today = date(2026, 3, 31)
 
     page = await coach.search(owner, today, HistoryQuery(date(2026, 3, 1), today, "ЖИМ"))

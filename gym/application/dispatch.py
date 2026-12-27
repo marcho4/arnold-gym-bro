@@ -14,6 +14,7 @@ JOURNAL_INTENTS: frozenset[MessageIntent] = frozenset({
     MessageIntent.JOURNAL_REPEAT,
     MessageIntent.JOURNAL_SHOW_EXERCISE,
     MessageIntent.JOURNAL_SHOW_DAY,
+    MessageIntent.JOURNAL_RENAME,
 })
 
 COACH_INTENTS: frozenset[MessageIntent] = frozenset({
@@ -22,9 +23,11 @@ COACH_INTENTS: frozenset[MessageIntent] = frozenset({
     MessageIntent.COACH_TECHNIQUE,
     MessageIntent.COACH_NUTRITION,
     MessageIntent.COACH_RECOVERY,
-    MessageIntent.COACH_PROFILE,
     MessageIntent.COACH_GENERAL,
 })
+
+# Facts about the user are read by the interpreter and saved at once, without the coach.
+PROFILE_INTENTS: frozenset[MessageIntent] = frozenset({MessageIntent.COACH_PROFILE})
 
 FALLBACK_INTENTS: frozenset[MessageIntent] = frozenset({
     MessageIntent.MIXED,
@@ -42,6 +45,7 @@ class MessageTask:
     today: date
     source: str = "text"
     transcript: str | None = None
+    about_me: bool = False  # sent as «/profile <text>»
 
 
 class TaskExecutor(Protocol):
@@ -74,7 +78,7 @@ class DirectActionHandler:
 
 
 class JournalCrudHandler:
-    """Handles journal CRUD and view intents, passing the classified intent as a hint."""
+    """Handles journal and profile intents, passing the classified intent as a hint."""
 
     def __init__(self, executor: TaskExecutor):
         self._executor = executor
@@ -144,6 +148,7 @@ def build_default_dispatcher(
 
     table: dict[MessageIntent, IntentHandler] = {
         **{intent: journal for intent in JOURNAL_INTENTS},
+        **{intent: journal for intent in PROFILE_INTENTS},
         **{intent: coach for intent in COACH_INTENTS},
         **{intent: fallback for intent in FALLBACK_INTENTS},
         MessageIntent.JOURNAL_UNDO: DirectActionHandler(executor, Undo()),

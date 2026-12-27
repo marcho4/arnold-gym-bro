@@ -3,6 +3,7 @@ from datetime import date
 from enum import StrEnum
 from typing import Any
 
+from ..domain.profile import ProfilePatch
 from ..domain.workout import LoadKind, SetPatch, WorkoutSet
 
 
@@ -14,6 +15,7 @@ class Action(StrEnum):
     SHOW = "show"        # open an exercise without changing anything
     DAY = "day"          # show a whole training day without changing anything
     UNDO = "undo"        # take back the latest change
+    RENAME = "rename"    # give an exercise a new name in its whole history
 
 
 @dataclass(frozen=True)
@@ -61,6 +63,7 @@ class Operation:
     # Filled by the application after the user picks an exercise from a list.
     exercise_id: int | None = None
     new_exercise: bool = False
+    new_name: str | None = None         # RENAME: what the exercise is called from now on
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -81,6 +84,7 @@ class Operation:
             plan=data.get("plan"),
             exercise_id=data.get("exercise_id"),
             new_exercise=bool(data.get("new_exercise")),
+            new_name=data.get("new_name"),
         )
 
 
@@ -90,6 +94,7 @@ class Interpretation:
     coach: bool = False                 # the message (also) asks the coach something
     question: str | None = None         # what to ask before anything can be saved
     options: tuple[str, ...] = ()       # short ready answers to the question
+    profile: ProfilePatch | None = None  # facts about the user to save, clear or show
 
 
 @dataclass(frozen=True)
@@ -119,3 +124,5 @@ class InterpretContext:
     pending: PendingBrief | None = None
     coach_reply: str | None = None      # the coach's last answer, when it spoke last
     training_days: tuple[date, ...] = ()  # recent dates with entries, newest first
+    profile: dict[str, Any] = field(default_factory=dict)  # saved facts about the user
+    profile_open: bool = False          # the /profile card is what the user looks at

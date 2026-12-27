@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Protocol
 
-from ..domain.workout import Entry, Exercise, Operation, Revision
+from ..domain.workout import Entry, Exercise, Operation, Rename, Revision
 from .commands import InterpretContext, Interpretation
 from .routing import Classification, RouteContext
 from .state import ChatState
@@ -37,10 +37,15 @@ class ProgramError(ServiceError):
     pass
 
 
+class HypeError(ServiceError):
+    pass
+
+
 @dataclass
 class CoachMemory:
     profile: dict[str, Any] = field(default_factory=dict)
     turns: list[dict[str, str]] = field(default_factory=list)
+    profile_undo: list[dict[str, Any]] = field(default_factory=list)  # ProfileRevision, oldest first
 
 
 @dataclass(frozen=True)
@@ -62,12 +67,14 @@ class CoachContext:
     history: list[dict[str, Any]]
     history_scope: dict[str, Any]
     metrics: dict[str, Any]
+    program: dict[str, Any] | None = None  # the latest ready /program, or None
 
 
 @dataclass(frozen=True)
 class CoachReply:
     answer: str
     profile_updates: dict[str, Any] = field(default_factory=dict)
+    notes: tuple[str, ...] = ()  # free facts to add to the profile notes
 
 
 @dataclass(frozen=True)
@@ -95,6 +102,18 @@ class ProgramContext:
     previous_program: str | None
 
 
+@dataclass(frozen=True)
+class HypeContext:
+    """One training day for the share picture phrase. No name, username or Telegram ID."""
+
+    date: date
+    weekday: str
+    training_number: int                # this day is the N-th training day in the journal
+    totals: dict[str, int]
+    records: list[dict[str, Any]]
+    exercises: list[dict[str, Any]]     # name and working sets of each exercise
+
+
 class JournalRepository(Protocol):
     async def exercises(self, user_id: int) -> list[tuple[Exercise, date | None]]:
         """Every exercise with its latest active date, most recent first."""
@@ -102,6 +121,17 @@ class JournalRepository(Protocol):
     async def exercise(self, user_id: int, exercise_id: int) -> Exercise | None: ...
 
     async def create_exercise(self, user_id: int, name: str) -> Exercise: ...
+
+    async def find_exercise(self, user_id: int, name: str) -> Exercise | None:
+        """Any exercise named like ``name`` up to case and «ё», hidden ones included."""
+
+    async def rename_exercise(self, user_id: int, exercise_id: int, name: str) -> None: ...
+
+    async def entries_of(self, user_id: int, exercise_id: int) -> list[Entry]:
+        """Every entry of one exercise, deleted tombstones included, oldest first."""
+
+    async def move_entries(self, user_id: int, entry_ids: list[int], exercise_id: int) -> None:
+        """Attach the given entries to another exercise without changing their content."""
 
     async def entry(self, user_id: int, exercise_id: int, day: date) -> Entry | None:
         """The entry for one exercise and date, including a deleted tombstone."""
@@ -152,6 +182,31 @@ class JournalRepository(Protocol):
         """Newest undo-candidate revisions paired with their current entries."""
 
     async def mark_undone(self, revision_id: int) -> None: ...
+
+    async def last_revision_id(self, user_id: int) -> int:
+        """The newest revision id of the user, 0 if there is none."""
+
+    async def changed_since(self, user_id: int, revision_id: int) -> bool:
+        """Whether an active, undoable revision is newer than ``revision_id``."""
+
+    async def add_rename(
+        self,
+        user_id: int,
+        exercise_id: int,
+        target_id: int | None,
+        old_name: str,
+        new_name: str,
+        moved: list[int],
+        merged: list[int],
+        last_revision_id: int,
+    ) -> int: ...
+
+    async def latest_rename(self, user_id: int) -> Rename | None:
+        """The newest rename that is not undone."""
+
+    async def rename(self, user_id: int, rename_id: int) -> Rename | None: ...
+
+    async def mark_rename_undone(self, rename_id: int) -> None: ...
 
     async def search(
         self, user_id: int, query: HistoryQuery, limit: int
@@ -261,3 +316,8 @@ class ProgramWriter(Protocol):
     model: str
 
     async def write(self, context: ProgramContext) -> str: ...
+
+
+class HypeWriter(Protocol):
+    async def phrase(self, context: HypeContext) -> str:
+        """A short bold caption for the share picture; raises ``HypeError``."""

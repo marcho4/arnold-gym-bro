@@ -2,7 +2,7 @@ import asyncio
 import json
 import wave
 from contextlib import asynccontextmanager
-from datetime import date, timedelta
+from datetime import date, timedelta, timezone
 
 import httpx
 import pytest
@@ -24,9 +24,11 @@ from gym.application.ports import (
     ProgramContext,
     SpeechError,
 )
+from gym.domain.profile import ProfilePatch
 from gym.domain.workout import Entry, Exercise, LoadKind, WorkoutSet
 from gym.infrastructure.llm.client import ChatCompletions, GatewayError, retry_delay
 from gym.infrastructure.llm.coach import MAX_TOOL_CALLS, PARTIAL, LlmCoach
+from gym.infrastructure.llm.prompts import COACH_NO_PROGRAM_NOTE, COACH_PROGRAM_NOTE, COACH_PROMPT
 from gym.infrastructure.llm.interpreter import SCHEMA, LlmInterpreter
 from gym.infrastructure.llm.program import MAX_TOKENS as PROGRAM_MAX_TOKENS, LlmProgramWriter
 from gym.infrastructure.speech import RATE as SPEECH_RATE, HttpSpeechToText
@@ -140,6 +142,23 @@ async def test_interpreter_knows_recent_training_days_and_can_show_a_day():
     assert "day" in actions
 
 
+async def test_interpreter_reads_a_rename():
+    operation = {"action": "rename", "exercise": None, "date": None, "sets": [],
+                 "session_note": None, "plan": None, "new_name": " Жим лёжа "}
+    client, seen = gateway(completion(interpretation(operations=[operation])))
+    async with client:
+        result = await LlmInterpreter(ChatCompletions(client, "http://x", "", "m")).interpret(
+            "переименуй в жим лёжа", CONTEXT
+        )
+    body = json.loads(seen[0].content)
+    assert body["response_format"]["json_schema"]["name"] == "gym_message_v6"
+    (op,) = result.operations
+    assert op.action is Action.RENAME and op.exercise is None and op.new_name == "Жим лёжа"
+    properties = SCHEMA["$defs"]["OperationModel"]["properties"]
+    assert "rename" in properties["action"]["enum"]
+    assert "new_name" in SCHEMA["$defs"]["OperationModel"]["required"]
+
+
 def test_strict_schema_requires_every_key_and_has_no_length_keywords():
     def walk(node):
         if isinstance(node, dict):
@@ -244,6 +263,26 @@ async def test_coach_reads_history_remembers_profile_and_labels_partial_answers(
     assert first["tool_choice"] == "auto"
     last = json.loads(seen[-1].content)["messages"]
     assert [m["role"] for m in last[-4:]] == ["assistant", "tool", "assistant", "tool"]
+
+
+@pytest.mark.parametrize(
+    ("program", "note"),
+    [(None, COACH_NO_PROGRAM_NOTE), ({"text": "День А: жим 3×5", "goal": "сила"}, COACH_PROGRAM_NOTE)],
+)
+async def test_coach_program_goes_into_the_user_message_not_the_system_prompt(program, note):
+    client, seen = gateway(completion("ok"))
+    context = CoachContext(
+        today=TODAY, profile={}, conversation=[], history=[], history_scope={}, metrics={},
+        program=program,
+    )
+    async with client:
+        await LlmCoach(ChatCompletions(client, "http://x", "", "m")).reply("что дальше?", context,
+                                                                           None)
+    system, user = json.loads(seen[0].content)["messages"]
+    assert system == {"role": "system", "content": COACH_PROMPT}
+    payload = json.loads(user["content"])
+    assert payload["program_note"] == note
+    assert payload["context"]["program"] == program
 
 
 @pytest.mark.parametrize(
@@ -400,9 +439,14 @@ async def test_coach_service_history_completeness(total_entries, expected_comple
         async def get(self, user_id):
             return CoachMemory()
 
+    class FakePrograms:
+        async def latest(self, user_id, status=None):
+            return None
+
     class FakeUoW:
         journal = FakeJournal()
         coach = FakeCoachRepo()
+        programs = FakePrograms()
 
     @asynccontextmanager
     async def uow_factory(*, read_only=False):
@@ -415,7 +459,7 @@ async def test_coach_service_history_completeness(total_entries, expected_comple
             seen_contexts.append(context)
             return CoachReply("ok")
 
-    service = CoachService(uow_factory, FakeCoach())
+    service = CoachService(uow_factory, FakeCoach(), timezone.utc)
     reply = await service.reply(1, "как дела?", TODAY)
     assert reply.answer == "ok"
     assert requested_limits == [HISTORY_LIMIT + 1]
@@ -449,3 +493,61 @@ async def test_audio_transcribe_offloads_file_io_to_thread(monkeypatch):
     assert text == "привет"
     assert len(seen) == 1
     assert thread_calls == ["write_bytes", "_read_wav"]
+
+
+FACT_NULLS = {**PROFILE_NULLS, "birth_year": None, "show": False, "add_notes": [],
+              "remove_notes": [], "clear": []}
+
+
+async def interpreted(text, context=CONTEXT, **overrides):
+    client, seen = gateway(completion(interpretation(**overrides)))
+    async with client:
+        result = await LlmInterpreter(ChatCompletions(client, "http://x", "", "m")).interpret(
+            text, context
+        )
+    return result, json.loads(json.loads(seen[0].content)["messages"][1]["content"])["context"]
+
+
+async def test_interpreter_reads_facts_about_the_user():
+    context = InterpretContext(today=TODAY, profile_open=True, profile={
+        "weight_kg": 80, "notes": [{"text": "болит плечо", "date": "2026-03-01"}],
+    })
+    result, sent = await interpreted("вешу 82, плечо прошло", context, profile={
+        **FACT_NULLS, "weight_kg": 82, "goal": " ", "remove_notes": [1], "clear": ["age"],
+        "add_notes": [" ", " не люблю выпады "],
+    })
+    assert result.profile == ProfilePatch(
+        set={"weight_kg": 82}, clear=("age",), add_notes=("не люблю выпады",), forget_notes=(1,),
+    )
+    assert result.operations == () and not result.coach
+    assert sent["profile_open"] is True
+    assert sent["profile"]["notes"] == [{"n": 1, "text": "болит плечо", "date": "2026-03-01"}]
+
+    result, _ = await interpreted("забудь всё", profile={**FACT_NULLS, "clear": ["all"]})
+    assert result.profile == ProfilePatch(clear_all=True)
+    result, _ = await interpreted("покажи профиль", profile={**FACT_NULLS, "show": True})
+    assert result.profile == ProfilePatch(show=True)
+
+
+async def test_an_object_of_nulls_is_not_a_profile_change():
+    result, sent = await interpreted("как растёт жим?", coach=True, profile=FACT_NULLS)
+    assert result.profile is None and result.coach
+    assert "profile" not in sent and "profile_open" not in sent
+
+
+async def test_coach_is_told_about_an_impossible_fact_and_still_answers():
+    client, seen = gateway(
+        completion(tool_calls=[call("update_profile", {**PROFILE_NULLS, "weight_kg": 820})],
+                   finish="tool_calls"),
+        completion(tool_calls=[call("update_profile", {**PROFILE_NULLS, "note": "сова"}, "c2")],
+                   finish="tool_calls"),
+        completion("Уточните вес."),
+    )
+    async with client:
+        reply = await LlmCoach(ChatCompletions(client, "http://x", "", "m")).reply(
+            "вешу 820", COACH_CONTEXT, None
+        )
+    assert reply == CoachReply("Уточните вес.", {}, ("сова",))
+    first, second = [m for m in json.loads(seen[-1].content)["messages"] if m["role"] == "tool"]
+    assert "от 25 до 350 кг" in json.loads(first["content"])["error"]
+    assert json.loads(second["content"]) == {"remembered": ["note"]}
