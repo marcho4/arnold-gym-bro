@@ -21,6 +21,7 @@ Mako==1.4.3
 MarkupSafe==3.0.4
 multidict==7.2.1
 packaging==26.4
+pillow==13.0.0
 pluggy==1.7.0
 propcache==0.5.4
 pydantic==2.14.4

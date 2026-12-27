@@ -155,7 +155,7 @@ def _wrap(words: list[str], face, width: int) -> list[str] | None:
 
 def _fit_phrase(phrase: str, height: int) -> tuple[ImageFont.FreeTypeFont, list[str], int]:
     """The largest size at which the phrase fits the box in at most four lines."""
-    words = phrase.upper().split()
+    words = phrase.upper().split() or ["—"]
     for size in range(124, 39, -4):
         face, leading = display(size, 800), round(size * 1.14)
         lines = _wrap(words, face, INNER)
@@ -163,7 +163,7 @@ def _fit_phrase(phrase: str, height: int) -> tuple[ImageFont.FreeTypeFont, list[
             return face, lines, leading
     # Too long for the box even when small: keep the lines that fit and cut the last one.
     face, leading = display(40, 800), round(40 * 1.14)
-    lines = _wrap(words, face, INNER) or [phrase.upper()]
+    lines = _wrap([_clip(word, face, INNER) for word in words], face, INNER) or ["—"]
     room = max(1, height // leading)
     if len(lines) > room:
         lines = lines[:room]
@@ -313,11 +313,13 @@ def _stats(image: Image.Image, card: ShareCard, top: int, palette) -> int:
     column = INNER // 3
     draw = ImageDraw.Draw(image)
     label_face = text(30, 700)
+    baseline = top + display(112, 800).getmetrics()[0]
     for index, (count, forms) in enumerate(items):
         x = MARGIN + index * column
         value = f"{count:,}".replace(",", " ")
         face = _fit(value, lambda size: display(size, 800), range(112, 47, -4), column - 24)
-        _neon(image, [value], face, (x, top), 0, palette)
+        # A long number is drawn smaller; it still stands on the same line as the others.
+        _neon(image, [value], face, (x, baseline - face.getmetrics()[0]), 0, palette)
         draw.text((x + 4, top + 150), _word(count, forms).upper(), font=label_face, fill=MUTED)
     return top + 200
 
