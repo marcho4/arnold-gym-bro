@@ -9,6 +9,8 @@ from typing import Any
 
 import httpx
 
+from ...application.tracing import Span, span
+
 log = logging.getLogger(__name__)
 
 HTTP_TIMEOUT = httpx.Timeout(connect=10, read=60, write=30, pool=10)
@@ -81,17 +83,20 @@ async def post(
     api_key: str,
     *,
     timeout: httpx.Timeout = HTTP_TIMEOUT,
+    extra_headers: dict[str, str] | None = None,
     **kwargs: Any,
 ) -> httpx.Response:
     """POST with one bounded retry after 429, 5xx, or transient connection/protocol errors."""
     for attempt in range(2):
         try:
-            response = await client.post(
-                url,
-                headers=_auth_headers(api_key),
-                timeout=timeout,
-                **kwargs,
-            )
+            with span("http", attempt=attempt + 1) as request:
+                response = await client.post(
+                    url,
+                    headers={**_auth_headers(api_key), **(extra_headers or {})},
+                    timeout=timeout,
+                    **kwargs,
+                )
+                request.set(code=response.status_code)
         except (httpx.ConnectError, httpx.RemoteProtocolError) as exc:
             if attempt == 0:
                 await asyncio.sleep(0.25)
@@ -136,9 +141,15 @@ class ChatCompletions:
             body.pop("reasoning", None)
         return body
 
-    def _log_call(self, started: float, usage: Any, *, stream: bool) -> None:
+    def _log_call(self, call: Span, started: float, usage: Any, *, stream: bool) -> None:
         ms = round((time.perf_counter() - started) * 1000)
         prompt_tokens, completion_tokens, cached_tokens, reasoning_tokens = _extract_usage(usage)
+        call.set(
+            tokens_in=prompt_tokens,
+            tokens_out=completion_tokens,
+            cached=cached_tokens,
+            reasoning=reasoning_tokens,
+        )
         log.info(
             "llm_call model=%s ms=%d prompt_tokens=%s completion_tokens=%s "
             "cached_tokens=%s reasoning_tokens=%s stream=%s",
@@ -153,6 +164,12 @@ class ChatCompletions:
 
     async def create(self, messages: list[dict[str, Any]], **options: Any) -> dict[str, Any]:
         """The first choice of a completion; refusals and provider errors raise."""
+        with span("llm", model=self.model) as call:
+            return await self._create(call, messages, options)
+
+    async def _create(
+        self, call: Span, messages: list[dict[str, Any]], options: dict[str, Any]
+    ) -> dict[str, Any]:
         started = time.perf_counter()
         response = await post(
             self.client,
@@ -169,7 +186,8 @@ class ChatCompletions:
                 raise ValueError("refused or failed generation")
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise GatewayError("gateway returned an unusable completion") from exc
-        self._log_call(started, body.get("usage") if isinstance(body, dict) else None, stream=False)
+        usage = body.get("usage") if isinstance(body, dict) else None
+        self._log_call(call, started, usage, stream=False)
         return choice
 
     async def create_stream(
@@ -180,6 +198,16 @@ class ChatCompletions:
         **options: Any,
     ) -> dict[str, Any]:
         """Stream a completion over SSE, returning the same choice shape as ``create``."""
+        with span("llm", model=self.model, stream=True) as call:
+            return await self._create_stream(call, messages, on_text_delta, options)
+
+    async def _create_stream(
+        self,
+        call: Span,
+        messages: list[dict[str, Any]],
+        on_text_delta: Callable[[str], Awaitable[None]] | None,
+        options: dict[str, Any],
+    ) -> dict[str, Any]:
         started = time.perf_counter()
         payload = self._build_body(messages, stream=True, options=options)
         headers = _auth_headers(self.api_key)
@@ -202,6 +230,7 @@ class ChatCompletions:
                     timeout=self.timeout,
                     json=payload,
                 ) as response:
+                    call.set(attempts=attempt + 1, code=response.status_code)
                     if attempt == 0 and (
                         response.status_code == 429 or 500 <= response.status_code <= 599
                     ):
@@ -291,6 +320,7 @@ class ChatCompletions:
 
                             yielded = True
                             if text_piece is not None:
+                                call.mark("first_text_ms")
                                 text_parts.append(text_piece)
                                 if on_text_delta is not None:
                                     await on_text_delta("".join(text_parts))
@@ -321,7 +351,7 @@ class ChatCompletions:
                 message["tool_calls"] = [
                     tool_calls_by_index[idx] for idx in sorted(tool_calls_by_index)
                 ]
-            self._log_call(started, usage, stream=True)
+            self._log_call(call, started, usage, stream=True)
             return {"message": message, "finish_reason": finish_reason}
 
         raise AssertionError("unreachable")

@@ -27,6 +27,7 @@ from PIL import Image
 import gym.app as app_module
 from gym.application.access import AccessService
 from gym.application.ports import CoachReply, HypeError
+from gym.application.tracing import LOG_FORMAT, TraceFilter
 from gym.application.views import (
     CardView,
     ChooseOption,
@@ -49,6 +50,8 @@ from gym.config import Settings
 from gym.domain.workout import LoadKind, WorkoutSet
 from gym.infrastructure.speech import HttpSpeechToText
 from gym.presentation.telegram import build_dispatcher
+from gym.presentation.telegram.tracing import TelegramCallTracing
+from gym.tracelog import parse, root
 from gym.presentation.telegram.callbacks import (
     DayData,
     DaysData,
@@ -743,3 +746,34 @@ async def test_share_button_sends_a_story_photo_and_leaves_the_card_alone(tg):
     (nothing,) = [c for c in calls if isinstance(c, SendMessage)]
     assert nothing.text == NOTHING
     assert len(tg.app.hype.calls) == 2, "an empty day never reaches the model"
+
+
+async def test_a_voice_message_leaves_one_complete_trace_without_user_data(tg):
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.addFilter(TraceFilter())
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    logger = logging.getLogger("gym")
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    tg.bot.session.middleware(TelegramCallTracing())
+    try:
+        tg.expect(said(op("add", "Жим лёжа", s(60, 12))))
+        await tg.send(voice={})
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(logging.NOTSET)
+
+    text = stream.getvalue()
+    (spans,) = parse(text.splitlines()).values()
+    names = {item.name for item in spans}
+    assert names >= {
+        "update", "user_lock", "access", "process", "voice", "tg.getFile", "tg.download",
+        "voice.convert", "voice.stt", "http", "jev", "context", "interpret", "db.tx",
+        "db.lock_user", "db.commit", "show", "tg.sendMessage", "tg.setMessageReaction", "cleanup",
+    }
+    assert {item.status for item in spans} == {"ok"}
+    assert "kind=voice" in root(spans).attrs
+    assert {item.parent for item in spans} <= {0, *(item.id for item in spans)}
+    assert all(" trace=-" not in line for line in text.splitlines())
+    assert "жим" not in text.lower() and str(tg.owner) not in text

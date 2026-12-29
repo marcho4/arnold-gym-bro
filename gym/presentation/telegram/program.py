@@ -11,6 +11,7 @@ from aiogram.types import CallbackQuery, Message
 
 from ...application.access import AccessService
 from ...application.program import GOAL_SAVED, ProgramService
+from ...application.tracing import start_trace
 from ...application.views import (
     GenerateProgram,
     Outcome,
@@ -51,7 +52,7 @@ class ProgramHandlers:
     async def on_command(self, message: Message, bot: Bot, command: CommandObject) -> None:
         user_id = message.from_user.id
         goal = (command.args or "").strip()
-        async with status.working(bot, message):
+        async with status.working(bot, message, typing=False):
             refused = await self.programs.set_goal(user_id, goal) if goal else None
             saved = bool(goal) and refused is None
             view = await self.programs.overview(
@@ -92,21 +93,23 @@ class ProgramHandlers:
     async def _finish(
         self, bot: Bot, chat_id: int, user_id: int, program_id: int, today: date
     ) -> None:
-        try:
-            outcome = await self.programs.run(user_id, program_id, today)
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:  # the task has no caller to report to
-            log.warning("program_task_failed %s", safe_error(error))
-            return
-        try:
-            await self.messenger.show(bot, chat_id, user_id, outcome)
-        except asyncio.CancelledError:
-            raise
-        except TelegramAPIError as error:
-            log.info("program_send_failed %s", safe_error(error))
-        except Exception as error:  # the task has no caller to report to
-            log.warning("program_send_failed %s", safe_error(error))
+        # Outlives the update that asked for it, so it gets a linked trace of its own.
+        with start_trace("program", program_id=program_id):
+            try:
+                outcome = await self.programs.run(user_id, program_id, today)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:  # the task has no caller to report to
+                log.warning("program_task_failed %s", safe_error(error))
+                return
+            try:
+                await self.messenger.show(bot, chat_id, user_id, outcome)
+            except asyncio.CancelledError:
+                raise
+            except TelegramAPIError as error:
+                log.info("program_send_failed %s", safe_error(error))
+            except Exception as error:  # the task has no caller to report to
+                log.warning("program_send_failed %s", safe_error(error))
 
     async def shutdown(self) -> None:
         """Cancel running background generations and wait for them to finish."""

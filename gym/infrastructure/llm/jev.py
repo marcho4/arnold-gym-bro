@@ -13,6 +13,7 @@ from ...application.routing import (
     MessageIntent,
     RouteContext,
 )
+from ...application.tracing import annotate
 from .client import GatewayError, post
 
 log = logging.getLogger(__name__)
@@ -120,6 +121,7 @@ class SystemOne:
         output_tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
         if output_tokens is None and isinstance(usage, dict):
             output_tokens = usage.get("completion_tokens")
+        annotate(model=self.model, tokens_in=input_tokens, tokens_out=output_tokens)
         log.info(
             "jev_call model=%s ms=%d input_tokens=%s output_tokens=%s",
             self.model,

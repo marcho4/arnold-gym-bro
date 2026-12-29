@@ -2,7 +2,7 @@ import asyncio
 import inspect
 import logging
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -15,8 +15,10 @@ from aiogram.utils.chat_action import ChatActionSender
 
 from ...application.access import AccessService
 from ...application.chat import ChatService
+from ...application.tracing import annotate, span
 from ...application.views import (
     CancelPending,
+    ChooseOption,
     ListDays,
     ListExercises,
     MessageView,
@@ -45,6 +47,8 @@ VOICE_FAILED = (
 UNSUPPORTED = "Пришлите текст или голосовое: например, «жим лёжа 60 на 12»."
 UNKNOWN_COMMAND = "Такой команды нет. Список — в меню слева от поля ввода или /help."
 FAILED = "Что-то пошло не так. Попробуйте ещё раз."
+# A tapped answer may or may not need a model; an instant one finishes before typing starts.
+CHOICE_TYPING_DELAY = 1.0
 
 
 def _supported_kwargs(fn: Callable[..., Any]) -> frozenset[str] | None:
@@ -116,10 +120,11 @@ class ChatHandlers:
         ]
         if finish_reaction:
             tasks.append(status.finish(bot, message, saved))
-        if len(tasks) == 1:
-            await tasks[0]
-        elif tasks:
-            await asyncio.gather(*tasks)
+        with span("cleanup"):
+            if len(tasks) == 1:
+                await tasks[0]
+            elif tasks:
+                await asyncio.gather(*tasks)
 
     async def _call_handle_text(
         self,
@@ -197,7 +202,10 @@ class ChatHandlers:
                     await asyncio.gather(*tasks)
 
             try:
-                outcome = await work_fn(on_early_view, stream.on_chunk if stream else None)
+                with span("process"):
+                    outcome = await work_fn(
+                        on_early_view, stream.on_chunk if stream else None
+                    )
             except BaseException:
                 if stream is not None and stream.started and stream.message_id is not None:
                     await delete_message(bot, chat_id, stream.message_id)
@@ -237,7 +245,9 @@ class ChatHandlers:
                 defer_deletes=deletes,
             )
         if streamed_tail is not None:
-            if not await stream.finalize(streamed_tail.text):
+            with span("stream.finalize"):
+                finalized = await stream.finalize(streamed_tail.text)
+            if not finalized:
                 await self.messenger.show(
                     bot,
                     chat_id,
@@ -258,11 +268,12 @@ class ChatHandlers:
         await self._show(bot, message, await self.chat.help())
 
     async def _command(self, message: Message, bot: Bot, update: Update, action: UserAction):
-        async with status.working(bot, message):
-            outcome = await self.chat.handle_action(
-                update.update_id, message.from_user.id, action, self._day(message),
-                source="command",
-            )
+        async with status.working(bot, message, typing=False):
+            with span("process", action=type(action).__name__):
+                outcome = await self.chat.handle_action(
+                    update.update_id, message.from_user.id, action, self._day(message),
+                    source="command",
+                )
         deletes: list[int] = []
         await self.messenger.show(
             bot, message.chat.id, message.from_user.id, outcome, defer_deletes=deletes
@@ -335,7 +346,8 @@ class ChatHandlers:
             if outcome is not None:
                 return outcome
             try:
-                text = await self.voice.transcribe(bot, message.voice)
+                with span("voice", audio_sec=message.voice.duration):
+                    text = await self.voice.transcribe(bot, message.voice)
             except VoiceReader.ERRORS as error:
                 log.info("voice_failed %s", safe_error(error))
                 return await self.chat.fail(update_id, user_id, day, VOICE_FAILED, "voice")
@@ -361,12 +373,20 @@ class ChatHandlers:
         answered = asyncio.create_task(_answer())
         chat_id = query.message.chat.id
         try:
-            # A callback has no timestamp, and the message it is attached to can be old.
-            async with ChatActionSender.typing(bot=bot, chat_id=chat_id):
-                await asyncio.sleep(0)
-                outcome = await self.chat.handle_action(
-                    event_update.update_id, query.from_user.id, decode(query.data), self._now()
+            await asyncio.sleep(0)  # Let the answer go out first.
+            action = decode(query.data)
+            typing = (
+                ChatActionSender.typing(
+                    bot=bot, chat_id=chat_id, initial_sleep=CHOICE_TYPING_DELAY
                 )
+                if isinstance(action, ChooseOption) else nullcontext()
+            )
+            async with typing:
+                with span("process", action=type(action).__name__):
+                    # A callback has no timestamp, and its message can be old.
+                    outcome = await self.chat.handle_action(
+                        event_update.update_id, query.from_user.id, action, self._now()
+                    )
             await self.messenger.show(
                 bot, chat_id, query.from_user.id, outcome, edit=query.message.message_id
             )
@@ -448,6 +468,7 @@ class AdminHandlers:
 
 async def on_error(event: ErrorEvent, bot: Bot) -> bool:
     """Log safe error metadata (transport errors may carry message text) and tell the user."""
+    annotate(error=type(event.exception).__name__)
     log.warning(
         "update_failed update_id=%d %s", event.update.update_id, safe_error(event.exception)
     )

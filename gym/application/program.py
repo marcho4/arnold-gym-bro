@@ -16,6 +16,7 @@ from .ports import (
     UnitOfWorkFactory,
 )
 from .profile import ProfileService
+from .tracing import span
 from .views import HEALTH_BLOCKED, MessageView, Outcome, ProgramView
 
 log = logging.getLogger(__name__)
@@ -171,8 +172,10 @@ class ProgramService:
     async def run(self, user_id: int, program_id: int, today: date) -> Outcome:
         """Write the reserved program and store it; a failure releases the attempt."""
         try:
-            context = await self._context(user_id, program_id, today)
-            text = await asyncio.wait_for(self.writer.write(context), WRITE_TIMEOUT)
+            with span("program.context"):
+                context = await self._context(user_id, program_id, today)
+            with span("program.write"):
+                text = await asyncio.wait_for(self.writer.write(context), WRITE_TIMEOUT)
         except asyncio.CancelledError:
             log.info("program_cancelled program_id=%d", program_id)
             try:

@@ -6,6 +6,7 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import LinkPreviewOptions, Message
 
 from ...application.chat import ChatService
+from ...application.tracing import span
 from ...application.views import Outcome
 from .render import Rendered, render
 
@@ -68,19 +69,20 @@ class Messenger:
         defer_deletes: list[int] | None = None,
     ) -> None:
         for view in outcome.views:
-            rendered = render(view)
-            if view.live and edit is not None:
-                target, edit = edit, None
-                if await self._edit(bot, chat_id, target, rendered):
-                    continue
-            sent = await self._send(bot, chat_id, rendered)
-            if view.live:
-                previous = await self.chat.swap_live_message(user_id, sent.message_id)
-                if previous is not None:
-                    if defer_deletes is not None:
-                        defer_deletes.append(previous)
-                    else:
-                        await delete_message(bot, chat_id, previous)
+            with span("show", view=type(view).__name__):
+                rendered = render(view)
+                if view.live and edit is not None:
+                    target, edit = edit, None
+                    if await self._edit(bot, chat_id, target, rendered):
+                        continue
+                sent = await self._send(bot, chat_id, rendered)
+                if view.live:
+                    previous = await self.chat.swap_live_message(user_id, sent.message_id)
+                    if previous is not None:
+                        if defer_deletes is not None:
+                            defer_deletes.append(previous)
+                        else:
+                            await delete_message(bot, chat_id, previous)
 
     async def _send(self, bot: Bot, chat_id: int, rendered: Rendered) -> Message:
         parts = split(rendered.text) if not rendered.html else [rendered.text]

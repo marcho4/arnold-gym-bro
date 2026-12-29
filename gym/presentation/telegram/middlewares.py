@@ -9,6 +9,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, Message, TelegramObject, User
 
 from ...application.access import AccessService
+from ...application.tracing import span
 
 log = logging.getLogger(__name__)
 Handler = Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]]
@@ -33,8 +34,12 @@ class UserLock(BaseMiddleware):
         if lock is None:
             lock = asyncio.Lock()
             self.locks[user.id] = lock
-        async with lock:
+        with span("user_lock"):
+            await lock.acquire()
+        try:
             return await handler(event, data)
+        finally:
+            lock.release()
 
 
 class AccessMiddleware(BaseMiddleware):
@@ -50,7 +55,9 @@ class AccessMiddleware(BaseMiddleware):
 
     async def __call__(self, handler: Handler, event: TelegramObject, data: dict[str, Any]):
         user: User | None = data.get("event_from_user")
-        if user is not None and await self.access.is_allowed(user.id):
+        with span("access"):
+            allowed = user is not None and await self.access.is_allowed(user.id)
+        if allowed:
             return await handler(event, data)
         log.info("access_denied")
         if isinstance(event, Message) and user is not None:

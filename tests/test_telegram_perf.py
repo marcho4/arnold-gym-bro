@@ -19,10 +19,17 @@ from aiogram.methods import (
 )
 from aiogram.types import Chat, File, Message, Update
 
-from gym.application.views import CardView, EntryView, MessageView, Outcome
+from gym.application.views import (
+    CardView,
+    ChooseOption,
+    EntryView,
+    ListDays,
+    MessageView,
+    Outcome,
+)
 from gym.domain.workout import WorkoutSet
 from gym.presentation.telegram import build_dispatcher
-from gym.presentation.telegram import status
+from gym.presentation.telegram import handlers, status
 from gym.presentation.telegram.handlers import ChatHandlers
 from gym.presentation.telegram.messenger import CHUNK, Messenger
 from gym.presentation.telegram.streaming import STREAM_LIMIT, CoachStream
@@ -1078,3 +1085,51 @@ async def test_coach_stream_turn2_updates_even_if_shorter_than_turn1_preamble():
     edits = wire.of(EditMessageText)
     assert len(edits) == 1
     assert edits[0].text == "Итоговый короткий ответ тренера."
+
+
+# ---------------------------------------------------------------------------
+# Typing is only for turns that may wait for a model
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("action, delay, typing", [
+    (ListDays(), 0.05, False),
+    (ChooseOption("abc", 0), 0.0, False),
+    (ChooseOption("abc", 0), 0.05, True),
+])
+async def test_buttons_show_typing_only_for_a_slow_answer(monkeypatch, action, delay, typing):
+    monkeypatch.setattr(handlers, "CHOICE_TYPING_DELAY", 0.01)
+    monkeypatch.setattr(handlers, "decode", lambda data: action)
+
+    class Chat(StubChat):
+        async def handle_action(self, *args, **kwargs):
+            await asyncio.sleep(delay)
+            return Outcome(())
+
+    wire = Wire()
+    bot = Bot("123456:local-test", session=wire)
+    dp = build_dispatcher(
+        shares=DummyShares(),
+        chat=Chat(), access=AllowAllAccess(), programs=DummyPrograms(),
+        speech=FakeSpeech(), zone=MOSCOW, clock=lambda: NOW,
+    )
+    await dp.feed_update(bot, _callback_update(301))
+    assert bool(wire.of(SendChatAction)) is typing
+
+
+async def test_menu_commands_never_show_typing():
+    class Chat(StubChat):
+        async def handle_action(self, *args, **kwargs):
+            await asyncio.sleep(0.02)
+            return Outcome((MessageView("ok"),))
+
+    wire = Wire()
+    bot = Bot("123456:local-test", session=wire)
+    dp = build_dispatcher(
+        shares=DummyShares(),
+        chat=Chat(), access=AllowAllAccess(), programs=DummyPrograms(),
+        speech=FakeSpeech(), zone=MOSCOW, clock=lambda: NOW,
+    )
+    await dp.feed_update(bot, _text_update(302, text="/today"))
+    assert len(wire.of(SendMessage)) == 1
+    assert not wire.of(SendChatAction)

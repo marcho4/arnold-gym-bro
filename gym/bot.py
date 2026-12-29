@@ -1,6 +1,6 @@
 import asyncio
-import logging
 
+from .application.tracing import configure_logging
 from .config import Settings
 
 
@@ -14,6 +14,5 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    configure_logging()
     asyncio.run(main())

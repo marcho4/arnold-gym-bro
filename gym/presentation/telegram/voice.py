@@ -6,6 +6,7 @@ from aiogram.types import Voice
 from aiohttp import ClientError
 
 from ...application.ports import MAX_VOICE_BYTES, MAX_VOICE_SECONDS, SpeechError, SpeechToText
+from ...application.tracing import span
 
 
 class LimitedBuffer(BytesIO):
@@ -32,8 +33,10 @@ class VoiceReader:
         if not remote.file_path or (remote.file_size or 0) > MAX_VOICE_BYTES:
             raise SpeechError("file_metadata")
         with LimitedBuffer() as buffer:
-            await bot.download_file(
-                remote.file_path, destination=buffer, timeout=self.DOWNLOAD_TIMEOUT
-            )
-            audio = buffer.getvalue()
+            with span("tg.download") as download:
+                await bot.download_file(
+                    remote.file_path, destination=buffer, timeout=self.DOWNLOAD_TIMEOUT
+                )
+                audio = buffer.getvalue()
+                download.set(bytes=len(audio))
         return await self.speech.transcribe(audio)

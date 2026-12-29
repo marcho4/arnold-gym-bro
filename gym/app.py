@@ -11,7 +11,7 @@ from .application.coach import CoachService
 from .application.journal import JournalService
 from .application.program import ProgramService
 from .application.share import ShareService
-from .config import ModelSpec, Settings, database_url
+from .config import LOCAL_STT_URL, ModelSpec, Settings, database_url
 from .infrastructure.db.uow import SqlUnitOfWorkFactory
 from .infrastructure.llm.client import ChatCompletions
 from .infrastructure.llm.coach import LlmCoach
@@ -22,6 +22,7 @@ from .infrastructure.llm.program import PROGRAM_TIMEOUT, LlmProgramWriter
 from .infrastructure.speech import HttpSpeechToText
 from .presentation.telegram import build_dispatcher
 from .presentation.telegram.menu import publish_commands
+from .presentation.telegram.tracing import TelegramCallTracing
 
 log = logging.getLogger(__name__)
 ALLOWED_UPDATES = ["message", "callback_query"]
@@ -51,6 +52,7 @@ async def run(settings: Settings, bot_class: type[Bot] = Bot) -> None:
         async with httpx.AsyncClient(limits=limits) as http, bot_class(
             settings.telegram_token
         ) as bot:
+            bot.session.middleware(TelegramCallTracing())
             uow = SqlUnitOfWorkFactory(async_sessionmaker(engine, expire_on_commit=False))
 
             clients: dict[ModelSpec, ChatCompletions] = {}
@@ -140,7 +142,8 @@ async def run(settings: Settings, bot_class: type[Bot] = Bot) -> None:
                 settings.concurrent_updates,
             )
             speech = HttpSpeechToText(
-                http, settings.stt_base_url, settings.stt_api_key, settings.stt_model
+                http, settings.stt_base_url, settings.stt_api_key, settings.stt_model,
+                send_trace=settings.stt_base_url == LOCAL_STT_URL,
             )
             dp = build_dispatcher(
                 chat=chat,

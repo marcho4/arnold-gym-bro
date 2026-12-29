@@ -7,6 +7,7 @@ import wave
 import httpx
 
 from ..application.ports import MAX_VOICE_BYTES, MAX_VOICE_SECONDS, SpeechError
+from ..application.tracing import current_trace_id, span
 from .llm.client import GatewayError, post
 
 log = logging.getLogger(__name__)
@@ -74,26 +75,39 @@ async def _terminate(process: asyncio.subprocess.Process) -> None:
 
 class HttpSpeechToText:
 
-    def __init__(self, client: httpx.AsyncClient, base_url: str, api_key: str, model: str):
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        base_url: str,
+        api_key: str,
+        model: str,
+        *,
+        send_trace: bool = False,
+    ):
         self.client = client
         self.url = base_url.rstrip("/") + "/audio/transcriptions"
         self.api_key, self.model = api_key, model
+        self.send_trace = send_trace  # only for our own service, never an external gateway
 
     async def transcribe(self, audio: bytes) -> str:
         if not audio or len(audio) > MAX_VOICE_BYTES:
             raise SpeechError("voice must be nonempty and at most 8 MiB")
         try:
             started = time.monotonic()
-            wav_bytes = await self._convert(audio)
+            with span("voice.convert"):
+                wav_bytes = await self._convert(audio)
             converted = time.monotonic()
-            response = await post(
-                self.client,
-                self.url,
-                self.api_key,
-                timeout=STT_TIMEOUT,
-                data={"model": self.model, "language": "ru", "response_format": "json"},
-                files={"file": ("voice.wav", wav_bytes, "audio/wav")},
-            )
+            trace_id = current_trace_id() if self.send_trace else None
+            with span("voice.stt", model=self.model):
+                response = await post(
+                    self.client,
+                    self.url,
+                    self.api_key,
+                    timeout=STT_TIMEOUT,
+                    extra_headers={"X-Trace-Id": trace_id} if trace_id else None,
+                    data={"model": self.model, "language": "ru", "response_format": "json"},
+                    files={"file": ("voice.wav", wav_bytes, "audio/wav")},
+                )
             finished = time.monotonic()
             try:
                 text = response.json()["text"]

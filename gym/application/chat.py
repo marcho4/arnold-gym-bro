@@ -43,6 +43,7 @@ from .profile import ProfileChanged
 from .routing import Certainty, Classification, MessageIntent, RouteContext
 from .state import ChatState, Focus, Pending
 from .telemetry import RequestTrace
+from .tracing import span
 from .views import (
     HEALTH_BLOCKED,
     CancelPending,
@@ -358,9 +359,7 @@ class ChatService:
                     )
                     t_spec = time.perf_counter()
                     spec_task = asyncio.create_task(
-                        self._call_interpreter(
-                            text, spec_add_ctx, intent=MessageIntent.JOURNAL_ADD
-                        )
+                        self._speculate(text, spec_add_ctx)
                     )
                     try:
                         classification = await classify_task
@@ -429,7 +428,8 @@ class ChatService:
     ) -> Classification:
         t_jev = time.perf_counter()
         try:
-            classification = await self.classifier.classify(text, route_ctx)
+            with span("jev"):
+                classification = await self.classifier.classify(text, route_ctx)
             jev_ms = round((time.perf_counter() - t_jev) * 1000)
             log.info(
                 "classified update_id=%d source=%s intent=%s actionable=%s certainty=%s conf=%.2f jev_ms=%d",
@@ -454,6 +454,10 @@ class ChatService:
         if self._interp_accepts_intent:
             return await self.interpreter.interpret(text, context, intent=intent)
         return await self.interpreter.interpret(text, context)
+
+    async def _speculate(self, text: str, context: InterpretContext) -> Interpretation:
+        with span("interpret", speculative=True):
+            return await self._call_interpreter(text, context, intent=MessageIntent.JOURNAL_ADD)
 
     # TaskExecutor implementation used by IntentDispatcher strategies.
 

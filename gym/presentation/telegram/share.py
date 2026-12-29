@@ -10,6 +10,7 @@ from aiogram.types import BufferedInputFile, CallbackQuery
 from aiogram.utils.chat_action import ChatActionSender
 
 from ...application.share import ShareService
+from ...application.tracing import span
 from ..share.image import draw
 from .callbacks import ShareData
 from .messenger import safe_error
@@ -48,12 +49,14 @@ class ShareHandlers:
         except (ValueError, TypeError):
             day = self._today()
         async with ChatActionSender.upload_photo(bot=bot, chat_id=chat_id):
-            card = await self.shares.card(user_id, day, self._today())
+            with span("share.card"):
+                card = await self.shares.card(user_id, day, self._today())
             if card is None:
                 await bot.send_message(chat_id, NOTHING)
                 return
             try:
-                picture = await asyncio.to_thread(draw, card)
+                with span("share.draw"):
+                    picture = await asyncio.to_thread(draw, card)
             except Exception as error:  # a drawing bug must not look like silence
                 log.warning("share_draw_failed %s", safe_error(error))
                 await bot.send_message(chat_id, FAILED)

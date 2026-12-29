@@ -2,9 +2,11 @@
 
 import logging
 import os
+import re
 import time
 import wave
 from collections.abc import Mapping
+from contextvars import ContextVar
 from threading import Lock
 from typing import Annotated
 
@@ -22,6 +24,9 @@ RATE = 16_000
 MAX_FRAMES = 90 * RATE
 MAX_BODY = MAX_FRAMES * 2 + 64 * 1024  # WAV header and multipart fields
 _UNSET = object()
+# The bot's trace ID, so that a request here can be matched with the bot's log.
+_trace: ContextVar[str] = ContextVar("trace", default="-")
+_TRACE_ID = re.compile(rb"[0-9a-f]{1,32}")
 _TRUTHY = frozenset({"1", "true", "yes"})
 
 
@@ -87,7 +92,10 @@ class BodyLimit:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
-        length = dict(scope["headers"]).get(b"content-length")
+        headers = dict(scope["headers"])
+        trace = headers.get(b"x-trace-id", b"")
+        _trace.set(trace.decode() if _TRACE_ID.fullmatch(trace) else "-")
+        length = headers.get(b"content-length")
         if length is not None and (not length.isdigit() or int(length) > self.limit):
             response = JSONResponse({"detail": "Request body too large"}, status_code=413)
             return await response(scope, receive, send)
@@ -183,18 +191,23 @@ def create_app(model):
             raise HTTPException(400, "Expected Russian audio and a JSON response")
         if file is None:
             raise HTTPException(400, "Missing WAV file")
+        received = time.monotonic()
         file.file.seek(0)
         audio = decode_wav(file.file)
         chunks = list(segments(audio))
-        started = time.monotonic()
+        decoded = time.monotonic()
         with inference:
+            started = time.monotonic()
             parts = [model.recognize(chunk) for chunk in chunks]
         infer_ms = round((time.monotonic() - started) * 1000)
         log.info(
-            "stt_request audio_sec=%.2f chunks=%d infer_ms=%d",
+            "stt_request audio_sec=%.2f chunks=%d infer_ms=%d wait_ms=%d decode_ms=%d trace=%s",
             len(audio) / RATE,
             len(chunks),
             infer_ms,
+            round((started - decoded) * 1000),
+            round((decoded - received) * 1000),
+            _trace.get(),
         )
         text = " ".join(parts).strip()
         if not text:

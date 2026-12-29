@@ -1,4 +1,5 @@
 import logging
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -314,6 +315,7 @@ async def test_app_run_wires_deduplicated_clients_flags_and_keepalive(monkeypatc
     class FakeBot:
         def __init__(self, token):
             captured["bot_token"] = token
+            self.session = SimpleNamespace(middleware=lambda middleware: None)
 
         async def __aenter__(self):
             return self

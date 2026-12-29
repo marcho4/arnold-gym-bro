@@ -14,6 +14,7 @@ from .messenger import Messenger
 from .middlewares import AccessMiddleware, UserLock
 from .program import ProgramHandlers
 from .share import ShareHandlers
+from .tracing import TracedDispatcher
 from .voice import VoiceReader
 
 
@@ -33,7 +34,7 @@ def build_dispatcher(
     stream_coach: bool = True,
 ) -> Dispatcher:
     """Private chats only, whitelist first, admin commands before the journal catch-all."""
-    dp = Dispatcher(disable_fsm=True)
+    dp = TracedDispatcher(disable_fsm=True)
     dp.update.outer_middleware(UserLock())
     dp.errors.register(on_error)
     root = Router(name="private")

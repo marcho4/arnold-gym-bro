@@ -1,11 +1,13 @@
 import asyncio
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message, ReactionTypeEmoji
 from aiogram.utils.chat_action import ChatActionSender
+
+from ...application.tracing import span
 
 SEEN = "👀"
 SAVED = "👌"
@@ -18,7 +20,7 @@ class WorkStatus:
         self._seen = seen
 
     async def wait_seen(self) -> None:
-        with suppress(Exception):
+        with suppress(Exception), span("status.wait_seen"):
             await self._seen
 
 
@@ -33,11 +35,21 @@ async def react(bot: Bot, message: Message, emoji: str | None) -> None:
 
 
 @asynccontextmanager
-async def working(bot: Bot, message: Message) -> AsyncGenerator[WorkStatus, None]:
+async def working(
+    bot: Bot, message: Message, *, typing: bool = True
+) -> AsyncGenerator[WorkStatus, None]:
+    """👀 while the body runs, plus "typing" for turns that may wait for a model.
+
+    Menu commands and buttons pass no typing: Telegram keeps it on screen for about five
+    seconds after the last call, long after an instant answer is ready.
+    """
     seen = asyncio.create_task(react(bot, message, SEEN))
     state = WorkStatus(seen)
     try:
-        async with ChatActionSender.typing(bot=bot, chat_id=message.chat.id):
+        action = (
+            ChatActionSender.typing(bot=bot, chat_id=message.chat.id) if typing else nullcontext()
+        )
+        async with action:
             await asyncio.sleep(0)
             yield state
     except asyncio.CancelledError:

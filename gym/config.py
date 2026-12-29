@@ -12,6 +12,7 @@ DEFAULT_JEV_MODEL = "typesafe/jev-1.14"
 DEFAULT_PROGRAM_MODEL = "anthropic/claude-opus-5.5"
 DEFAULT_PROGRAM_REASONING_EFFORT = "xhigh"
 DEFAULT_HTTP_KEEPALIVE_EXPIRY = 120.0
+LOCAL_STT_URL = "http://stt:8080/v1"  # the compose service
 DISABLED_EFFORT_VALUES = frozenset({"none", "off", "false", "0"})
 TRUE_BOOL_VALUES = frozenset({"1", "true", "yes", "on"})
 FALSE_BOOL_VALUES = frozenset({"0", "false", "no", "off"})
@@ -196,7 +197,7 @@ class Settings:
         key = os.getenv("LLM_API_KEY", "")
         backend = os.getenv("STT_BACKEND") or "local"
         if backend == "local":
-            stt_url, stt_key, stt_model = "http://stt:8080/v1", "", "gigaam-v3-e2e-ctc"
+            stt_url, stt_key, stt_model = LOCAL_STT_URL, "", "gigaam-v3-e2e-ctc"
         elif backend == "api":
             stt_url = os.getenv("STT_BASE_URL") or url
             stt_key = os.getenv("STT_API_KEY") or key

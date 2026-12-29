@@ -19,6 +19,7 @@ from .ports import (
 )
 from .profile import ProfileChanged, ProfileService
 from .routing import MessageIntent
+from .tracing import span
 
 HISTORY_LIMIT = 100
 DETAIL_LIMIT = 40
@@ -111,14 +112,15 @@ class CoachService:
         profile = data_profile_for(intent)
         raw_entries: list[Entry] = []
         ready = None
-        async with self.uow(read_only=True) as uow:
-            memory = await uow.coach.get(user_id)
-            if profile.load_history:
-                raw_entries = await uow.journal.history(
-                    user_id, limit=profile.history_limit + 1, until=today
-                )
-            if profile.load_program:
-                ready = await uow.programs.latest(user_id, "ready")
+        with span("coach.context"):
+            async with self.uow(read_only=True) as uow:
+                memory = await uow.coach.get(user_id)
+                if profile.load_history:
+                    raw_entries = await uow.journal.history(
+                        user_id, limit=profile.history_limit + 1, until=today
+                    )
+                if profile.load_program:
+                    ready = await uow.programs.latest(user_id, "ready")
         program = None
         if ready is not None and ready.text:
             made = ready.created_at.astimezone(self.zone).date()  # stored in UTC
@@ -180,7 +182,8 @@ class CoachService:
         )
 
         async def search(query: HistoryQuery) -> dict[str, Any]:
-            return await self.search(user_id, today, query)
+            with span("coach.search"):
+                return await self.search(user_id, today, query)
 
         kwargs: dict[str, Any] = {}
         if self._coach_accepts_intent:

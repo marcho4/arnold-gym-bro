@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 import logging
 import time
 
+from .tracing import span
+
 
 @dataclass
 class RequestTrace:
@@ -22,7 +24,8 @@ class RequestTrace:
     def stage(self, name: str) -> Iterator[None]:
         start = time.perf_counter()
         try:
-            yield
+            with span(name):
+                yield
         finally:
             self.mark(name, round((time.perf_counter() - start) * 1000))
 

@@ -5,6 +5,7 @@ from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from ...application.tracing import span
 from .repositories import (
     SqlAccessRepository,
     SqlChatStateRepository,
@@ -30,13 +31,18 @@ class SqlUnitOfWork:
         self.sessions, self.read_only = sessions, read_only
 
     async def __aenter__(self) -> "SqlUnitOfWork":
+        self._span = span("db.tx", mode="ro" if self.read_only else "rw")
+        self._span.__enter__()
         self.session = self.sessions()
         try:
             if self.read_only:
                 await self.session.execute(text("SET TRANSACTION READ ONLY"))
                 await self.session.execute(text(f"SET LOCAL statement_timeout = '{READ_TIMEOUT}'"))
-        except BaseException:
-            await self.session.close()
+        except BaseException as error:
+            try:
+                await self.session.close()
+            finally:
+                self._span.__exit__(type(error), error, error.__traceback__)
             raise
         self.journal = SqlJournalRepository(self.session)
         self.chat = SqlChatStateRepository(self.session)
@@ -50,20 +56,27 @@ class SqlUnitOfWork:
     async def __aexit__(self, exc_type, exc, traceback) -> None:
         try:
             if exc_type is None:
-                await self.session.commit()
+                with span("db.commit"):
+                    await self.session.commit()
             else:
                 await self.session.rollback()
         finally:
-            await self.session.close()
+            try:
+                await self.session.close()
+            finally:
+                self._span.__exit__(exc_type, exc, traceback)
 
     async def lock_user(self, user_id: int) -> None:
         """The owner row lock orders all writes of a user, even to rows not yet created."""
-        await self.session.execute(
-            pg_insert(UserRow)
-            .values(id=user_id, created_at=utcnow())
-            .on_conflict_do_nothing(index_elements=["id"])
-        )
-        await self.session.execute(select(UserRow.id).where(UserRow.id == user_id).with_for_update())
+        with span("db.lock_user"):
+            await self.session.execute(
+                pg_insert(UserRow)
+                .values(id=user_id, created_at=utcnow())
+                .on_conflict_do_nothing(index_elements=["id"])
+            )
+            await self.session.execute(
+                select(UserRow.id).where(UserRow.id == user_id).with_for_update()
+            )
 
     @asynccontextmanager
     async def savepoint(self) -> AsyncGenerator[None, None]:

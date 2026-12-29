@@ -55,7 +55,7 @@ Every entry change writes an `entry_revisions` row with before and after snapsho
 
 ## Conventions and gotchas
 
-- **UX rules** (they came out of real use mid-workout): changes apply immediately and undo reverses them; there are no confirmations and no edit modes; corrections are ordinary messages. One live card stays in the chat. Status is always visible (👀 reaction, typing, 👌 when saved).
+- **UX rules** (they came out of real use mid-workout): changes apply immediately and undo reverses them; there are no confirmations and no edit modes; corrections are ordinary messages. One live card stays in the chat. Status is always visible (👀 reaction, typing, 👌 when saved); typing is only for text and voice turns, never for menu commands or buttons (except a tapped answer that waits for a model).
 - User-facing strings and commit messages are in Russian. Code, identifiers and comments are in English.
 - **Legacy table names:** `stations` holds exercises (`StationRow`, `station_id`), and `trainer_states` holds coach memory. Migrations still use these names.
 - **Migrations:** each is `alembic/versions/000N_<name>.py`, with `revision = "000N_<name>"` chained through `down_revision`. `Base.metadata` is wired up, so `alembic revision --autogenerate` works against a database. Keep `tables.py` and the migration in sync.
@@ -63,6 +63,7 @@ Every entry change writes an `entry_revisions` row with before and after snapsho
   - `IntentDispatcher` raises if any intent lacks a handler.
   - `tests/evals/jev_golden.json` must contain at least one example of every intent; a test checks this.
   - The Jev question set lives in `jev.py`.
+- **Tracing** (`application/tracing.py`): wrap any new slow step in `with span("name"):`. The current span is a context variable, so nothing is passed through signatures; outside a trace it does nothing. Attributes are technical metadata only, never user text, names or Telegram IDs. Read the result with `python -m gym.tracelog` (see README, «Где теряется время»).
 - `sql/pilot.sql` is copied verbatim into the end of `README.md`. Edit both together.
 - **Test harness** (`tests/conftest.py`):
   - `Harness` runs the real `ChatService` against the real database, with fake models whose answers are queued in order.
