@@ -77,6 +77,19 @@ async def serve():
                 "is_bot": True,
                 "first_name": "Smoke",
                 "username": "gym_smoke_bot",
+                # Capability flags that aiogram requires in every getMe answer.
+                "allows_users_to_create_topics": False,
+                "can_connect_to_business": False,
+                "can_join_groups": False,
+                "can_manage_bots": False,
+                "can_read_all_group_messages": False,
+                "has_main_web_app": False,
+                "has_topics_enabled": False,
+                "has_topic_sidebar": False,
+                "needs_inline_query_location": False,
+                "supports_guest_queries": False,
+                "supports_inline_queries": False,
+                "supports_join_request_queries": False,
             }
         elif method == "getUpdates":
             try:

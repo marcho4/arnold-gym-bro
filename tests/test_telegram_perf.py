@@ -395,6 +395,7 @@ async def test_handlers_run_delete_and_finish_concurrently_with_reaction_last():
     chat = StubChat(live_by_user={10: 4999})
     dp = build_dispatcher(
         shares=DummyShares(),
+        heatmaps=DummyShares(),
         chat=chat,
         access=AllowAllAccess(),
         programs=DummyPrograms(),
@@ -657,6 +658,7 @@ async def test_early_mixed_view_sends_card_and_ok_before_slow_coach_and_streams_
     bot = Bot("123456:local-test", session=wire)
     dp = build_dispatcher(
         shares=DummyShares(),
+        heatmaps=DummyShares(),
         chat=chat,
         access=AllowAllAccess(),
         programs=DummyPrograms(),
@@ -716,6 +718,7 @@ async def test_early_unsaved_view_keeps_seen_until_coach_finishes_then_clears():
     bot = Bot("123456:local-test", session=wire)
     dp = build_dispatcher(
         shares=DummyShares(),
+        heatmaps=DummyShares(),
         chat=chat, access=AllowAllAccess(), programs=DummyPrograms(),
         speech=FakeSpeech(), zone=MOSCOW, clock=lambda: NOW,
     )
@@ -749,6 +752,7 @@ async def test_coach_only_long_non_streaming_answer_preserves_telegram_contract(
     chat.text_fn = handle_coach
     dp = build_dispatcher(
         shares=DummyShares(),
+        heatmaps=DummyShares(),
         chat=chat, access=AllowAllAccess(), programs=DummyPrograms(),
         speech=FakeSpeech(), zone=MOSCOW, clock=lambda: NOW,
     )
@@ -787,6 +791,7 @@ async def test_coach_stream_finalize_edit_failure_falls_back_to_messenger():
     chat.text_fn = handle_coach
     dp = build_dispatcher(
         shares=DummyShares(),
+        heatmaps=DummyShares(),
         chat=chat, access=AllowAllAccess(), programs=DummyPrograms(),
         speech=FakeSpeech(), zone=MOSCOW, clock=lambda: NOW,
     )
@@ -844,6 +849,7 @@ async def test_early_mixed_ok_waits_for_slow_seen_reaction():
     bot = Bot("123456:local-test", session=wire)
     dp = build_dispatcher(
         shares=DummyShares(),
+        heatmaps=DummyShares(),
         chat=chat, access=AllowAllAccess(), programs=DummyPrograms(),
         speech=FakeSpeech(), zone=MOSCOW, clock=lambda: NOW,
     )
@@ -860,6 +866,7 @@ async def test_stream_coach_disabled_skips_chunk_callback():
     chat = StubChat()
     dp = build_dispatcher(
         shares=DummyShares(),
+        heatmaps=DummyShares(),
         chat=chat,
         access=AllowAllAccess(),
         programs=DummyPrograms(),
@@ -895,6 +902,7 @@ async def test_handlers_compatible_with_legacy_handle_text_signature():
 
     dp = build_dispatcher(
         shares=DummyShares(),
+        heatmaps=DummyShares(),
         chat=LegacyChat(),
         access=AllowAllAccess(),
         programs=DummyPrograms(),
@@ -922,6 +930,7 @@ async def test_on_voice_passes_skip_replay_true_and_skips_stt_on_redelivery():
     chat = StubChat()
     dp = build_dispatcher(
         shares=DummyShares(),
+        heatmaps=DummyShares(),
         chat=chat,
         access=AllowAllAccess(),
         programs=DummyPrograms(),
@@ -980,6 +989,7 @@ async def test_on_button_answers_callback_non_blocking():
     bot = Bot("123456:local-test", session=wire)
     dp = build_dispatcher(
         shares=DummyShares(),
+        heatmaps=DummyShares(),
         chat=chat, access=AllowAllAccess(), programs=DummyPrograms(),
         speech=FakeSpeech(), zone=MOSCOW, clock=lambda: NOW,
     )
@@ -1009,6 +1019,7 @@ async def test_build_dispatcher_allows_concurrent_distinct_users():
     chat.text_fn = concurrent_text
     dp = build_dispatcher(
         shares=DummyShares(),
+        heatmaps=DummyShares(),
         chat=chat,
         access=AllowAllAccess(),
         programs=DummyPrograms(),
@@ -1037,6 +1048,7 @@ async def test_stream_cleans_up_orphaned_partial_message_on_coach_error_and_exce
     chat.text_fn = partial_then_error
     dp = build_dispatcher(
         shares=DummyShares(),
+        heatmaps=DummyShares(),
         chat=chat, access=AllowAllAccess(), programs=DummyPrograms(),
         speech=FakeSpeech(), zone=MOSCOW, clock=lambda: NOW, stream_coach=True,
     )
@@ -1060,6 +1072,7 @@ async def test_stream_cleans_up_orphaned_partial_message_on_coach_error_and_exce
     chat2.text_fn = partial_then_crash
     dp2 = build_dispatcher(
         shares=DummyShares(),
+        heatmaps=DummyShares(),
         chat=chat2, access=AllowAllAccess(), programs=DummyPrograms(),
         speech=FakeSpeech(), zone=MOSCOW, clock=lambda: NOW, stream_coach=True,
     )
@@ -1110,6 +1123,7 @@ async def test_buttons_show_typing_only_for_a_slow_answer(monkeypatch, action, d
     bot = Bot("123456:local-test", session=wire)
     dp = build_dispatcher(
         shares=DummyShares(),
+        heatmaps=DummyShares(),
         chat=Chat(), access=AllowAllAccess(), programs=DummyPrograms(),
         speech=FakeSpeech(), zone=MOSCOW, clock=lambda: NOW,
     )
@@ -1127,6 +1141,7 @@ async def test_menu_commands_never_show_typing():
     bot = Bot("123456:local-test", session=wire)
     dp = build_dispatcher(
         shares=DummyShares(),
+        heatmaps=DummyShares(),
         chat=Chat(), access=AllowAllAccess(), programs=DummyPrograms(),
         speech=FakeSpeech(), zone=MOSCOW, clock=lambda: NOW,
     )

@@ -8,6 +8,7 @@ from .application import dispatch as _dispatch
 from .application.access import AccessService
 from .application.chat import ChatService
 from .application.coach import CoachService
+from .application.heatmap import HeatmapService
 from .application.journal import JournalService
 from .application.program import ProgramService
 from .application.share import ShareService
@@ -150,6 +151,7 @@ async def run(settings: Settings, bot_class: type[Bot] = Bot) -> None:
                 access=AccessService(uow, settings.admin_ids),
                 programs=programs,
                 shares=shares,
+                heatmaps=HeatmapService(uow),
                 speech=speech,
                 zone=settings.timezone,
                 stream_coach=settings.stream_coach,

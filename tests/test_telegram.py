@@ -26,6 +26,7 @@ from PIL import Image
 
 import gym.app as app_module
 from gym.application.access import AccessService
+from gym.application.heatmap import HeatmapService
 from gym.application.ports import CoachReply, HypeError
 from gym.application.tracing import LOG_FORMAT, TraceFilter
 from gym.application.views import (
@@ -72,6 +73,7 @@ from gym.presentation.telegram.handlers import (
     VOICE_FAILED,
     on_error,
 )
+from gym.presentation.telegram import heatmap as heatmap_module
 from gym.presentation.telegram.menu import ADMIN_COMMANDS, USER_COMMANDS, publish_commands
 from gym.presentation.telegram.messenger import Messenger, safe_error, split
 from gym.presentation.telegram.program import ProgramHandlers
@@ -154,6 +156,7 @@ class Telegram:
             access=self.access,
             programs=self.app.programs,
             shares=self.app.shares,
+            heatmaps=HeatmapService(uow),
             speech=HttpSpeechToText(self.http, "http://stt/v1", "", "m"),
             zone=ZoneInfo("Europe/Moscow"),
             clock=lambda: self.now,
@@ -746,6 +749,43 @@ async def test_share_button_sends_a_story_photo_and_leaves_the_card_alone(tg):
     (nothing,) = [c for c in calls if isinstance(c, SendMessage)]
     assert nothing.text == NOTHING
     assert len(tg.app.hype.calls) == 2, "an empty day never reaches the model"
+
+
+async def test_hitmap_sends_a_png_and_leaves_the_card_alone(tg, monkeypatch):
+    calls = await tg.send("/hitmap")
+    assert [c.text for c in calls if isinstance(c, SendMessage)] == [heatmap_module.NOTHING]
+    assert not [c for c in calls if isinstance(c, SendPhoto)]
+
+    tg.now -= timedelta(days=7)
+    tg.expect(said(op("add", "Жим лёжа", s(60, 12))))
+    await tg.send("жим 60 на 12")
+    tg.now += timedelta(days=7)
+    tg.expect(said(op("add", "Жим лёжа", s(65, 8))))
+    await tg.send("жим 65 на 8")
+
+    drawn = []
+    real_draw = heatmap_module.draw_heatmap
+    monkeypatch.setattr(
+        heatmap_module, "draw_heatmap", lambda card: drawn.append(card) or real_draw(card)
+    )
+    for command in ("/hitmap", "/heatmap"):
+        calls = await tg.send(command)
+        assert any(isinstance(c, SendChatAction) and c.action == "upload_photo" for c in calls)
+        (photo,) = [c for c in calls if isinstance(c, SendPhoto)]
+        assert photo.chat_id == tg.owner
+        assert photo.photo.filename == "arnold-progress-2026-03-10.png"
+        assert Image.open(io.BytesIO(photo.photo.data)).format == "PNG"
+        assert not [
+            c for c in calls if isinstance(c, (EditMessageText, DeleteMessage, SendMessage))
+        ]
+    assert [(day.date.day, day.level) for day in drawn[0].days] == [(3, 1), (10, 2)]
+
+    def broken(card):
+        raise RuntimeError("no font")
+
+    monkeypatch.setattr(heatmap_module, "draw_heatmap", broken)
+    calls = await tg.send("/hitmap")
+    assert [c.text for c in calls if isinstance(c, SendMessage)] == [heatmap_module.FAILED]
 
 
 async def test_a_voice_message_leaves_one_complete_trace_without_user_data(tg):
